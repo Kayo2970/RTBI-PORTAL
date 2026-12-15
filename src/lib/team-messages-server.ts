@@ -17,6 +17,8 @@ export interface ChatReadStateRecord {
   lastReadAt: string;
 }
 
+export type MessageDeliveryStatus = 'sent' | 'received' | 'viewed';
+
 export interface ChatMessageRecord {
   id: string;
   roomId: string;
@@ -26,7 +28,10 @@ export interface ChatMessageRecord {
   senderTier?: number;
   body: string;
   createdAt: string;
+  deliveryStatus?: MessageDeliveryStatus;
 }
+
+export type PresenceStatus = 'online' | 'inactive' | 'offline';
 
 export interface ChatMemberDirectoryItem {
   id: string;
@@ -35,6 +40,8 @@ export interface ChatMemberDirectoryItem {
   role: string;
   tier: number;
   avatarUrl?: string;
+  presenceStatus: PresenceStatus;
+  lastSeenAt?: string;
 }
 
 export interface ChatRoomSummary {
@@ -46,6 +53,9 @@ export interface ChatRoomSummary {
   peer?: ChatMemberDirectoryItem;
   lastMessagePreview?: string;
   lastMessageAt?: string;
+  lastMessageSenderId?: string;
+  lastMessageSenderName?: string;
+  lastMessageId?: string;
   unreadCount: number;
 }
 
@@ -70,19 +80,81 @@ export interface TeamMessageRecord {
   actorId?: string;
 }
 
+const ONLINE_THRESHOLD_MS = 2 * 60 * 1000;   // <= 2 min: online
+const INACTIVE_THRESHOLD_MS = 10 * 60 * 1000; // 2-10 min (or explicit idle): inactive
+
+interface PresenceEntry {
+  lastSeenMs: number;
+  idle: boolean;
+}
+
+const globalForPresence = globalThis as unknown as {
+  __rtbiChatPresence?: Map<string, PresenceEntry>;
+  __rtbiChatDelivery?: Map<string, number>;
+};
+const presenceMap: Map<string, PresenceEntry> = (globalForPresence.__rtbiChatPresence ??= new Map());
+const deliveryMap: Map<string, number> = (globalForPresence.__rtbiChatDelivery ??= new Map());
+
+function touchRoomDelivery(memberId: string, roomIds: string[]): void {
+  if (!memberId) return;
+  const now = Date.now();
+  for (const rid of roomIds) {
+    deliveryMap.set(`${memberId}::${rid}`, now);
+  }
+}
+
+export function touchMemberPresence(memberId: string, idle = false): void {
+  if (!memberId) return;
+  presenceMap.set(String(memberId), { lastSeenMs: Date.now(), idle });
+}
+
+function resolveMemberPresence(
+  member: any,
+  sessionLastSeenByMember: Map<string, number>
+): { presenceStatus: PresenceStatus; lastSeenAt?: string } {
+  const id = String(member?.id ?? '');
+  const live = presenceMap.get(id);
+  const sessionMs = sessionLastSeenByMember.get(id) ?? 0;
+  const lastSeenMs = Math.max(live?.lastSeenMs ?? 0, sessionMs);
+
+  if (!lastSeenMs) {
+    return { presenceStatus: 'offline', lastSeenAt: undefined };
+  }
+
+  const age = Date.now() - lastSeenMs;
+  const lastSeenAt = new Date(lastSeenMs).toISOString();
+
+  if (age <= ONLINE_THRESHOLD_MS) {
+    return {
+      presenceStatus: live?.idle ? 'inactive' : 'online',
+      lastSeenAt,
+    };
+  }
+  if (age <= INACTIVE_THRESHOLD_MS) {
+    return { presenceStatus: 'inactive', lastSeenAt };
+  }
+  return { presenceStatus: 'offline', lastSeenAt };
+}
+
 function isStaffActor(actor: ChatActor | null | undefined): boolean {
   return typeof actor?.tier === 'number' && actor.tier <= 3;
 }
 
-function toDirectoryItem(member: any): ChatMemberDirectoryItem {
+function toDirectoryItem(
+  member: any,
+  sessionLastSeenByMember: Map<string, number> = new Map()
+): ChatMemberDirectoryItem {
   const tier = typeof member?.tier === 'number' ? member.tier : 4;
+  const { presenceStatus, lastSeenAt } = resolveMemberPresence(member, sessionLastSeenByMember);
   return {
     id: String(member.id),
     name: String(member.name || member.email || 'Member'),
     email: String(member.email || ''),
-    role: String(member.role || (tier === 4 ? 'Founder' : 'Staff')),
+    role: String(member.role || (tier === 5 ? 'Mentor' : tier === 4 ? 'Founder' : 'Staff')),
     tier,
     avatarUrl: member.avatarUrl || undefined,
+    presenceStatus,
+    lastSeenAt,
   };
 }
 
@@ -175,12 +247,22 @@ export async function listChatWorkspace(actor: ChatActor): Promise<{
   rooms: ChatRoomSummary[];
   directory: ChatMemberDirectoryItem[];
 }> {
-  const [channels, members, rawMessages, readStates] = await Promise.all([
+  const [channels, members, rawMessages, readStates, sessions] = await Promise.all([
     ensureDefaultChannels(),
     readCollection<any>('members'),
     readCollection<any>('teamMessages'),
     readCollection<ChatReadStateRecord>('chatReadState'),
+    readCollection<any>('sessions'),
   ]);
+
+  const sessionLastSeenByMember = new Map<string, number>();
+  for (const s of sessions || []) {
+    if (!s?.memberId) continue;
+    const ms = s.lastSeenAt ? new Date(s.lastSeenAt).getTime() : 0;
+    if (ms > (sessionLastSeenByMember.get(String(s.memberId)) ?? 0)) {
+      sessionLastSeenByMember.set(String(s.memberId), ms);
+    }
+  }
 
   const isStaff = isStaffActor(actor);
   const activeMembers = (members || []).filter((m) => m && m.id && m.status !== 'Terminated');
@@ -188,7 +270,7 @@ export async function listChatWorkspace(actor: ChatActor): Promise<{
 
   const directory = activeMembers
     .filter((m) => String(m.id) !== String(actor.id))
-    .map(toDirectoryItem)
+    .map((m) => toDirectoryItem(m, sessionLastSeenByMember))
     .sort((a, b) => a.name.localeCompare(b.name));
 
   const readMap = new Map<string, string>();
@@ -223,6 +305,9 @@ export async function listChatWorkspace(actor: ChatActor): Promise<{
       staffOnly: Boolean(ch.staffOnly),
       lastMessagePreview: last ? toPreview(last.body) : undefined,
       lastMessageAt: last?.createdAt,
+      lastMessageId: last?.id,
+      lastMessageSenderId: last?.senderId,
+      lastMessageSenderName: last?.senderName,
       unreadCount: buildUnreadCount(msgs, actor.id, readMap.get(ch.id)),
     });
   }
@@ -235,7 +320,7 @@ export async function listChatWorkspace(actor: ChatActor): Promise<{
     const peerId = idA === actor.id ? idB : idA;
     const peerRaw = memberById.get(peerId);
     if (!peerRaw) continue;
-    const peer = toDirectoryItem(peerRaw);
+    const peer = toDirectoryItem(peerRaw, sessionLastSeenByMember);
     const last = msgs[msgs.length - 1];
     rooms.push({
       id: roomId,
@@ -245,6 +330,9 @@ export async function listChatWorkspace(actor: ChatActor): Promise<{
       peer,
       lastMessagePreview: last ? toPreview(last.body) : undefined,
       lastMessageAt: last?.createdAt,
+      lastMessageId: last?.id,
+      lastMessageSenderId: last?.senderId,
+      lastMessageSenderName: last?.senderName,
       unreadCount: buildUnreadCount(msgs, actor.id, readMap.get(roomId)),
     });
   }
@@ -256,6 +344,8 @@ export async function listChatWorkspace(actor: ChatActor): Promise<{
     if (a.kind !== b.kind) return a.kind === 'channel' ? -1 : 1;
     return a.name.localeCompare(b.name);
   });
+
+  touchRoomDelivery(actor.id, rooms.map((r) => r.id));
 
   return {
     currentUserId: actor.id,
@@ -273,10 +363,20 @@ async function resolveRoomForActor(
     const [idA, idB] = dmPair;
     if (idA !== actor.id && idB !== actor.id) return null;
     const peerId = idA === actor.id ? idB : idA;
-    const members = await readCollection<any>('members');
+    const [members, sessions] = await Promise.all([
+      readCollection<any>('members'),
+      readCollection<any>('sessions'),
+    ]);
+    const sessionLastSeenByMember = new Map<string, number>();
+    for (const s of sessions || []) {
+      if (s?.memberId === peerId && s.lastSeenAt) {
+        const ms = new Date(s.lastSeenAt).getTime();
+        if (ms > (sessionLastSeenByMember.get(peerId) ?? 0)) sessionLastSeenByMember.set(peerId, ms);
+      }
+    }
     const peerRaw = (members || []).find((m) => String(m?.id) === peerId && m?.status !== 'Terminated');
     if (!peerRaw) return null;
-    const peer = toDirectoryItem(peerRaw);
+    const peer = toDirectoryItem(peerRaw, sessionLastSeenByMember);
     return {
       id: roomId,
       kind: 'dm',
@@ -308,12 +408,58 @@ export async function getChatRoomMessages(
   const room = await resolveRoomForActor(actor, roomId);
   if (!room) return null;
 
-  const rawMessages = await readCollection<any>('teamMessages');
-  const messages = (rawMessages || [])
+  const [rawMessages, readStates] = await Promise.all([
+    readCollection<any>('teamMessages'),
+    readCollection<ChatReadStateRecord>('chatReadState'),
+  ]);
+  const rawSorted = (rawMessages || [])
     .filter((m): m is ChatMessageRecord => isValidChatMessage(m) && m.roomId === roomId)
     .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 
   await markRoomRead(actor.id, roomId);
+  touchRoomDelivery(actor.id, [roomId]);
+
+  const peerId = room.kind === 'dm' ? room.peer?.id : undefined;
+
+  // Compute sent / received / viewed receipts for messages sent by the current actor
+  const otherReadTimes: number[] = [];
+  for (const rs of readStates || []) {
+    if (!rs || rs.roomId !== roomId || rs.memberId === actor.id) continue;
+    if (peerId && rs.memberId !== peerId) continue;
+    const ms = new Date(rs.lastReadAt).getTime();
+    if (!Number.isNaN(ms)) otherReadTimes.push(ms);
+  }
+
+  const otherDeliveryTimes: number[] = [];
+  if (peerId) {
+    const dMs = deliveryMap.get(`${peerId}::${roomId}`) ?? 0;
+    const pMs = presenceMap.get(peerId)?.lastSeenMs ?? 0;
+    const best = Math.max(dMs, pMs);
+    if (best > 0) otherDeliveryTimes.push(best);
+  } else {
+    for (const [key, ms] of deliveryMap.entries()) {
+      const [mid, rid] = key.split('::');
+      if (rid === roomId && mid !== actor.id) otherDeliveryTimes.push(ms);
+    }
+    for (const [mid, entry] of presenceMap.entries()) {
+      if (mid !== actor.id) otherDeliveryTimes.push(entry.lastSeenMs);
+    }
+  }
+
+  const maxOtherReadMs = otherReadTimes.length > 0 ? Math.max(...otherReadTimes) : 0;
+  const maxOtherDeliveryMs = otherDeliveryTimes.length > 0 ? Math.max(...otherDeliveryTimes) : 0;
+
+  const messages: ChatMessageRecord[] = rawSorted.map((m) => {
+    if (m.senderId !== actor.id) return m;
+    const msgMs = new Date(m.createdAt).getTime();
+    let deliveryStatus: MessageDeliveryStatus = 'sent';
+    if (maxOtherReadMs >= msgMs) {
+      deliveryStatus = 'viewed';
+    } else if (maxOtherDeliveryMs >= msgMs) {
+      deliveryStatus = 'received';
+    }
+    return { ...m, deliveryStatus };
+  });
 
   const last = messages[messages.length - 1];
   return {
@@ -370,7 +516,7 @@ export async function sendChatMessage(
   await markRoomRead(actor.id, targetRoomId);
 
   return {
-    message,
+    message: { ...message, deliveryStatus: 'sent' },
     room: {
       ...room,
       lastMessagePreview: toPreview(body),

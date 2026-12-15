@@ -12,6 +12,8 @@ import {
   Users,
   AlertCircle,
   Sparkles,
+  Check,
+  CheckCheck,
 } from 'lucide-react';
 import { authHeaders } from '@/lib/local-data';
 import { PageHeader } from '@/components/ui/page-header';
@@ -22,6 +24,8 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/toast';
 
+type PresenceStatus = 'online' | 'inactive' | 'offline';
+
 interface ChatMemberDirectoryItem {
   id: string;
   name: string;
@@ -29,6 +33,27 @@ interface ChatMemberDirectoryItem {
   role: string;
   tier: number;
   avatarUrl?: string;
+  presenceStatus?: PresenceStatus;
+  lastSeenAt?: string;
+}
+
+function presenceDotClass(status?: PresenceStatus): string {
+  if (status === 'online') return 'bg-emerald-500';
+  if (status === 'inactive') return 'bg-amber-400';
+  return 'bg-slate-400 dark:bg-slate-500';
+}
+
+function formatPresenceText(status?: PresenceStatus, lastSeenAt?: string): string {
+  if (status === 'online') return 'Online';
+  if (status === 'inactive') return 'Inactive';
+  if (!lastSeenAt) return 'Offline';
+  const ms = Date.now() - new Date(lastSeenAt).getTime();
+  if (Number.isNaN(ms) || ms < 0) return 'Offline';
+  const mins = Math.floor(ms / 60000);
+  if (mins < 60) return `Last seen ${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `Last seen ${hrs}h ago`;
+  return `Last seen ${new Date(lastSeenAt).toLocaleDateString(undefined, { day: '2-digit', month: 'short' })}`;
 }
 
 interface ChatRoomSummary {
@@ -52,6 +77,32 @@ interface ChatMessageRecord {
   senderTier?: number;
   body: string;
   createdAt: string;
+  deliveryStatus?: 'sent' | 'received' | 'viewed';
+}
+
+function renderReceiptIcon(status?: 'sent' | 'received' | 'viewed') {
+  if (status === 'viewed') {
+    return (
+      <span className="inline-flex items-center gap-0.5 text-sky-500 dark:text-sky-400" title="Viewed">
+        <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>Viewed</span>
+      </span>
+    );
+  }
+  if (status === 'received') {
+    return (
+      <span className="inline-flex items-center gap-0.5 text-theme-text-secondary" title="Received">
+        <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>Received</span>
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-0.5 text-theme-text-secondary" title="Sent">
+      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+      <span>Sent</span>
+    </span>
+  );
 }
 
 function makeDmRoomId(userA: string, userB: string): string {
@@ -102,6 +153,7 @@ function roleLabel(tier?: number, role?: string): string {
   if (tier === 2) return 'CEO';
   if (tier === 3) return 'Staff';
   if (tier === 4) return 'Founder';
+  if (tier === 5) return 'Mentor';
   return 'Member';
 }
 
@@ -551,12 +603,17 @@ export default function TeamChatPage() {
                                 : 'hover:bg-theme-border/20 text-theme-text-primary'
                             }`}
                           >
-                            <Avatar
-                              size="sm"
-                              name={dm.name}
-                              src={dm.peer?.avatarUrl}
-                              className="shrink-0"
-                            />
+                            <div className="relative shrink-0">
+                              <Avatar
+                                size="sm"
+                                name={dm.name}
+                                src={dm.peer?.avatarUrl}
+                              />
+                              <span
+                                title={formatPresenceText(dm.peer?.presenceStatus, dm.peer?.lastSeenAt)}
+                                className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-theme-card ${presenceDotClass(dm.peer?.presenceStatus)}`}
+                              />
+                            </div>
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center justify-between gap-1.5">
                                 <span className={`text-sm truncate ${active ? 'font-semibold' : 'font-medium'}`}>
@@ -608,18 +665,23 @@ export default function TeamChatPage() {
                               : 'hover:bg-theme-border/20 text-theme-text-primary'
                           }`}
                         >
-                          <Avatar
-                            size="sm"
-                            name={person.name}
-                            src={person.avatarUrl}
-                            className="shrink-0"
-                          />
+                          <div className="relative shrink-0">
+                            <Avatar
+                              size="sm"
+                              name={person.name}
+                              src={person.avatarUrl}
+                            />
+                            <span
+                              title={formatPresenceText(person.presenceStatus, person.lastSeenAt)}
+                              className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-theme-card ${presenceDotClass(person.presenceStatus)}`}
+                            />
+                          </div>
                           <div className="min-w-0 flex-1">
                             <p className={`text-sm truncate ${active ? 'font-semibold' : 'font-medium'}`}>
                               {person.name}
                             </p>
                             <p className={`text-[11px] truncate ${active ? 'text-white/80' : 'text-theme-text-secondary'}`}>
-                              {roleLabel(person.tier, person.role)}
+                              {roleLabel(person.tier, person.role)} · {formatPresenceText(person.presenceStatus, person.lastSeenAt)}
                             </p>
                           </div>
                         </button>
@@ -659,12 +721,17 @@ export default function TeamChatPage() {
                       )}
                     </div>
                   ) : (
-                    <Avatar
-                      size="md"
-                      name={activeRoom.name}
-                      src={activeRoom.peer?.avatarUrl}
-                      className="shrink-0"
-                    />
+                    <div className="relative shrink-0">
+                      <Avatar
+                        size="md"
+                        name={activeRoom.name}
+                        src={activeRoom.peer?.avatarUrl}
+                      />
+                      <span
+                        title={formatPresenceText(activeRoom.peer?.presenceStatus, activeRoom.peer?.lastSeenAt)}
+                        className={`absolute bottom-0 right-0 h-3 w-3 rounded-full ring-2 ring-theme-card ${presenceDotClass(activeRoom.peer?.presenceStatus)}`}
+                      />
+                    </div>
                   )}
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -685,9 +752,11 @@ export default function TeamChatPage() {
                         {activeRoom.description}
                       </p>
                     )}
-                    {activeRoom.kind === 'dm' && activeRoom.peer?.email && (
-                      <p className="text-xs text-theme-text-secondary truncate mt-0.5">
-                        {activeRoom.peer.email}
+                    {activeRoom.kind === 'dm' && activeRoom.peer && (
+                      <p className="text-xs text-theme-text-secondary truncate mt-0.5 flex items-center gap-1.5">
+                        <span className={`inline-block h-1.5 w-1.5 rounded-full ${presenceDotClass(activeRoom.peer.presenceStatus)}`} />
+                        <span>{formatPresenceText(activeRoom.peer.presenceStatus, activeRoom.peer.lastSeenAt)}</span>
+                        {activeRoom.peer.email && <span>· {activeRoom.peer.email}</span>}
                       </p>
                     )}
                   </div>
@@ -747,12 +816,11 @@ export default function TeamChatPage() {
                                 {m.body}
                               </p>
                             </div>
-                            <time
-                              dateTime={m.createdAt}
-                              className="text-[11px] text-theme-text-secondary mt-1 px-1"
-                            >
-                              {formatTime(m.createdAt)}
-                            </time>
+                            <div className="flex items-center gap-1.5 text-[11px] text-theme-text-secondary mt-1 px-1">
+                              <time dateTime={m.createdAt}>{formatTime(m.createdAt)}</time>
+                              <span aria-hidden="true">·</span>
+                              {renderReceiptIcon(m.deliveryStatus)}
+                            </div>
                           </div>
                         </div>
                       );

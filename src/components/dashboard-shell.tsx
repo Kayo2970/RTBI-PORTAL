@@ -76,6 +76,7 @@ import { SyncStatusPill } from '@/components/ui/sync-status-pill';
 import { Avatar } from '@/components/ui/avatar';
 import { CommandPalette } from '@/components/shell/command-palette';
 import { BranchedMenu, type BranchedMenuSection } from '@/components/shell/branched-menu';
+import { FloatingChatWidget } from '@/components/shell/floating-chat-widget';
 import { NAV_GROUPS, ALL_NAV_ITEMS, isNavItemVisible, findActiveItem, findActiveChild, resolveNavHref } from '@/components/shell/nav-config';
 
 const navSections = NAV_GROUPS;
@@ -1706,6 +1707,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
         </main>
 
         {/* Global Footer */}
+        <FloatingChatWidget />
         <footer className="mt-auto border-t border-theme-border/20 py-4 px-6 md:px-8 bg-theme-background flex flex-col md:flex-row items-center justify-between gap-3 text-sm text-theme-text-secondary">
           <div className="flex flex-col sm:flex-row items-center gap-2 text-center md:text-left">
             <span>By visiting or using this portal, you agree to our</span>

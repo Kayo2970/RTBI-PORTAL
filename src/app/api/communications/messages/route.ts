@@ -6,6 +6,7 @@ import {
   getChatRoomMessages,
   listChatWorkspace,
   sendChatMessage,
+  touchMemberPresence,
 } from '@/lib/team-messages-server';
 
 export async function GET(request: Request) {
@@ -13,6 +14,9 @@ export async function GET(request: Request) {
     const actor = await requireSession(request, { allowNonSuperUser: true });
     const { searchParams } = new URL(request.url);
     const roomId = searchParams.get('room');
+    const isIdle = searchParams.get('idle') === '1';
+
+    touchMemberPresence(actor.id, isIdle);
 
     if (roomId) {
       const detail = await getChatRoomMessages(actor, roomId);
@@ -33,6 +37,11 @@ export async function POST(request: Request) {
   try {
     const actor = await requireSession(request, { allowNonSuperUser: true });
     const body = await request.json();
+
+    if (body?.action === 'heartbeat') {
+      touchMemberPresence(actor.id, Boolean(body?.idle));
+      return NextResponse.json({ ok: true });
+    }
 
     if (body?.action === 'create_channel') {
       const result = await createChatChannel(actor, {
