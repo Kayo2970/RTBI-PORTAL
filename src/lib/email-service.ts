@@ -7,6 +7,7 @@ import { DirectSendTransport } from './direct-smtp-transport';
 import { getAppBaseUrl } from './app-url';
 import { applyEmailBackground, resolveEmailBackgroundUrl, type EmailBackgroundChoice, type EmailBackgroundSetting } from './email-background';
 import { CAPABILITY_CATALOG, MODULE_CATALOG } from './permissions';
+import { escapeHtml as escapeCommHtml, getCommunicationLogo, renderCommunicationTemplate } from './communication-templates';
 
 // Referenced as cid:rtbi-logo in wrapInMasterEmailTemplate — attach this
 // to every sendMail() call so the header logo is embedded, not fetched
@@ -356,9 +357,15 @@ export function wrapInMasterEmailTemplate(options: {
   headerSubtitle?: string;
   badgeText?: string;
   badgeColor?: string;
+  logoDataUrl?: string | null;
+  logoUrl?: string | null;
   bodyContentHtml: string;
 }): string {
   const isOmittedBadge = !options.badgeText || ['NONE', 'None', 'NO_BADGE', 'none'].includes(options.badgeText.trim());
+
+  const rawLogo = (options.logoDataUrl || options.logoUrl || '').trim();
+  const isSafeLogo = /^(data:image\/[a-z0-9.+-]+;base64,|https?:\/\/|\/)/i.test(rawLogo);
+  const logoSrc = isSafeLogo ? escapeCommHtml(rawLogo) : 'cid:rtbi-logo';
 
   const badgeHtml = isOmittedBadge
     ? ''
@@ -375,8 +382,9 @@ export function wrapInMasterEmailTemplate(options: {
     <body style="background-color: #FEF7F6; margin: 0; padding: 24px 12px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #2B1D3C; width: 100%; box-sizing: border-box;">
       <div style="max-width: 580px; margin: 0 auto; background-color: #ffffff; border: 1px solid #E9E2F0; border-radius: 12px; overflow: hidden; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);">
         
-        <!-- Header Banner with Clean Typography Branding -->
+        <!-- Header Banner with Organisation Logo & Clean Typography Branding -->
         <div style="background-color: #1C0F2A; padding: 24px 32px; text-align: center;">
+          <img src="${logoSrc}" alt="RTBI" style="max-height: 44px; max-width: 180px; object-fit: contain; display: block; margin: 0 auto 10px;" />
           <div style="display: inline-block; padding: 5px 12px; background: rgba(232, 104, 72, 0.12); border: 1px solid rgba(232, 104, 72, 0.25); border-radius: 6px; margin-bottom: 8px;">
             <span style="color: #E86848; font-size: 11px; font-weight: 800; letter-spacing: 1.5px; text-transform: uppercase;">RTBI PORTAL</span>
           </div>
@@ -660,6 +668,11 @@ async function executeSmtpSend(payload: SendEmailPayload): Promise<{
       finalBodyText = `${finalBodyText}\n\n---\nDon't want these emails? Unsubscribe: ${unsubscribeMailto}`;
     }
 
+    const attachments: any[] = [...(payload.attachments || [])];
+    if (finalBodyHtml.includes('cid:rtbi-logo') && !attachments.some((a) => a.cid === 'rtbi-logo')) {
+      attachments.push(EMAIL_LOGO_ATTACHMENT);
+    }
+
     const info = await t.sendMail({
       from,
       to: payload.to,
@@ -669,7 +682,7 @@ async function executeSmtpSend(payload: SendEmailPayload): Promise<{
       replyTo: settings.replyTo || settings.fromEmail,
       xMailer: false,
       headers,
-      attachments: payload.attachments,
+      attachments: attachments.length > 0 ? attachments : undefined,
     });
 
     smtpResponse = info.response;
@@ -728,15 +741,24 @@ export async function buildEmailHtml(payload: SendEmailPayload): Promise<string>
     else badgeTextToUse = undefined;
   }
 
+  const branding = await getCommunicationLogo().catch(() => ({ logoDataUrl: null, logoUrl: null }));
+  const customLogo = branding.logoDataUrl || branding.logoUrl;
+
   const defaultFormattedHtml = wrapInMasterEmailTemplate({
     pageTitle: payload.subject,
     headerTitle: payload.subject,
     badgeText: badgeTextToUse,
     badgeColor: payload.badgeColor,
-    bodyContentHtml: `<div style="white-space: pre-wrap; font-size: 14px; line-height: 1.7; color: #2B1D3C;">${payload.bodyText}</div>`
+    logoDataUrl: customLogo,
+    bodyContentHtml: `<div style="white-space: pre-wrap; font-size: 14px; line-height: 1.7; color: #2B1D3C;">${escapeCommHtml(payload.bodyText)}</div>`
   });
 
-  return withBackground(payload.bodyHtml || defaultFormattedHtml, payload);
+  let htmlToUse = payload.bodyHtml || defaultFormattedHtml;
+  if (payload.bodyHtml && customLogo && htmlToUse.includes('src="cid:rtbi-logo"')) {
+    htmlToUse = htmlToUse.replace(/src="cid:rtbi-logo"/g, `src="${escapeCommHtml(customLogo)}"`);
+  }
+
+  return withBackground(htmlToUse, payload);
 }
 
 async function sendImmediateEmail(payload: SendEmailPayload): Promise<EmailLog> {
@@ -1000,9 +1022,50 @@ export async function dispatchEmail(payload: SendEmailPayload): Promise<EmailLog
   }
   await restoreBufferedQueue();
 
+  // If this is an ACCOUNT_ACTIVATION email for a Tier-4 founder (and not already rendered via founder_invite),
+  // apply the customizable `founder_invite` template so founder invites always respect Communications -> Email Templates.
+  let effectivePayload = payload;
+  if (
+    payload.category === 'ACCOUNT_ACTIVATION' &&
+    payload.subject.startsWith('Ramaiah Technology Business Incubator Portal Account Activation:')
+  ) {
+    try {
+      const members = await readCollection<any>('members');
+      const target = (members || []).find(
+        (m: any) => String(m?.email || '').toLowerCase() === payload.to.toLowerCase()
+      );
+      if (target && (target.tier === 4 || String(target.role || '').toLowerCase().includes('founder'))) {
+        const linkMatch = payload.bodyText.match(/https?:\/\/\S+/);
+        const activationLink = linkMatch ? linkMatch[0] : `${getAppBaseUrl()}/activate`;
+        const rendered = await renderCommunicationTemplate('founder_invite', {
+          founder_name: target.name || 'Founder',
+          programme_name: 'RTBI Incubation Programme',
+          organisation_name: 'RTBI',
+          link: activationLink,
+        });
+        effectivePayload = {
+          ...payload,
+          subject: rendered.subject,
+          bodyText: rendered.bodyText,
+          bodyHtml: wrapInMasterEmailTemplate({
+            pageTitle: rendered.subject,
+            headerTitle: 'Founder Invite',
+            headerSubtitle: 'RTBI Operations Portal',
+            badgeText: 'Account Setup',
+            badgeColor: '#CC3D19',
+            logoDataUrl: rendered.logoDataUrl,
+            bodyContentHtml: rendered.bodyHtml,
+          }),
+        };
+      }
+    } catch (err) {
+      console.error('[email-service] Failed to apply founder_invite template:', err);
+    }
+  }
+
   // If immediate flag is true OR it's a 5-min security OTP, send immediately via SMTP
-  if (payload.immediate || payload.category === 'AUTH_OTP') {
-    return sendImmediateEmail(payload);
+  if (effectivePayload.immediate || effectivePayload.category === 'AUTH_OTP') {
+    return sendImmediateEmail(effectivePayload);
   }
 
   // Otherwise, all emails go through the 10-minute quiet buffer!
@@ -1010,22 +1073,22 @@ export async function dispatchEmail(payload: SendEmailPayload): Promise<EmailLog
   const queuedAt = new Date().toISOString();
   const bufferedUntil = new Date(Date.now() + BUFFER_DELAY_MS).toISOString();
 
-  const finalBodyHtml = await buildEmailHtml(payload);
-  const finalBodyText = payload.bodyText;
+  const finalBodyHtml = await buildEmailHtml(effectivePayload);
+  const finalBodyText = effectivePayload.bodyText;
 
   const newEmail: EmailLog = {
     id,
-    to: payload.to,
-    subject: payload.subject,
+    to: effectivePayload.to,
+    subject: effectivePayload.subject,
     bodyText: finalBodyText,
     bodyHtml: finalBodyHtml,
-    category: payload.category,
+    category: effectivePayload.category,
     status: 'BUFFERED',
     sentAt: queuedAt,
     bufferedUntil,
-    attachmentsMeta: payload.attachments?.map(a => ({ filename: a.filename, contentType: a.contentType, ...(a.cid ? { cid: a.cid } : {}) })),
+    attachmentsMeta: effectivePayload.attachments?.map(a => ({ filename: a.filename, contentType: a.contentType, ...(a.cid ? { cid: a.cid } : {}) })),
   };
-  const persisted = await persistAttachments(payload);
+  const persisted = await persistAttachments(effectivePayload);
   if (persisted) {
     newEmail.attachmentKeys = persisted.keys;
     newEmail.attachmentFolder = persisted.folder;
@@ -1046,7 +1109,7 @@ export async function dispatchEmail(payload: SendEmailPayload): Promise<EmailLog
   bufferedEmails.set(id, {
     id,
     payload: {
-      ...payload,
+      ...effectivePayload,
       bodyHtml: finalBodyHtml,
       bodyText: finalBodyText,
     },
@@ -1689,5 +1752,41 @@ export function generateApprovalDecisionEmailTemplate(
   });
 
   return { subject, bodyText, bodyHtml };
+}
+
+/**
+ * Sends a founder invite / account activation email using the customizable
+ * `founder_invite` communication template.
+ */
+export async function sendFounderActivationEmail(params: {
+  to: string;
+  founderName: string;
+  activationLink: string;
+  programmeName?: string;
+  organisationName?: string;
+}): Promise<EmailLog> {
+  const rendered = await renderCommunicationTemplate('founder_invite', {
+    founder_name: params.founderName,
+    programme_name: params.programmeName || 'RTBI Incubation Programme',
+    organisation_name: params.organisationName || 'RTBI',
+    link: params.activationLink,
+  });
+  const bodyHtml = wrapInMasterEmailTemplate({
+    pageTitle: rendered.subject,
+    headerTitle: 'Founder Invite',
+    headerSubtitle: 'RTBI Operations Portal',
+    badgeText: 'Account Setup',
+    badgeColor: '#CC3D19',
+    logoDataUrl: rendered.logoDataUrl,
+    bodyContentHtml: rendered.bodyHtml,
+  });
+  return dispatchEmail({
+    to: params.to,
+    subject: rendered.subject,
+    bodyText: rendered.bodyText,
+    bodyHtml,
+    category: 'ACCOUNT_ACTIVATION',
+    immediate: true,
+  });
 }
 

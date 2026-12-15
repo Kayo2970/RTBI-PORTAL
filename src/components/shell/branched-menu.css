@@ -1,0 +1,229 @@
+.branched-menu {
+  --bm-ink: var(--text-primary, #1d1825);
+  --bm-muted: var(--text-secondary, #5b4d70);
+  --bm-accent: var(--color-accent-strong, #a9330f);
+  --bm-line: var(--border-color, rgba(54, 28, 106, 0.22));
+  --bm-active-bg: rgba(194, 59, 20, 0.1);
+  --bm-hover-bg: rgba(54, 28, 106, 0.06);
+  --bm-item-h: 36px;
+  --bm-gap: 2px;
+
+  position: relative;
+  width: 100%;
+  color: var(--bm-ink);
+  user-select: none;
+}
+
+.dark .branched-menu {
+  --bm-ink: var(--text-primary, #ffffff);
+  --bm-muted: var(--text-secondary, #c9c0d8);
+  --bm-accent: var(--color-accent-soft, #ff9a7b);
+  --bm-line: var(--border-color, rgba(255, 255, 255, 0.24));
+  --bm-active-bg: rgba(255, 154, 123, 0.14);
+  --bm-hover-bg: rgba(255, 255, 255, 0.08);
+}
+
+.branched-menu__rail {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.branched-menu__marker {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--bm-accent);
+  pointer-events: none;
+  z-index: 2;
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms ease;
+}
+
+.branched-menu__group-heading {
+  padding: 8px 12px 2px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--bm-muted);
+}
+
+.branched-menu__group-heading:first-child {
+  padding-top: 2px;
+}
+
+.branched-menu__section {
+  position: relative;
+}
+
+.branched-menu__trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 38px;
+  padding: 6px 10px 6px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--bm-muted);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    color 150ms ease,
+    background-color 150ms ease;
+}
+
+.branched-menu__trigger:hover {
+  color: var(--bm-ink);
+  background: var(--bm-hover-bg);
+}
+
+.branched-menu__section.is-active > .branched-menu__trigger {
+  color: var(--bm-ink);
+  font-weight: 700;
+}
+
+.branched-menu__trigger-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.branched-menu__trigger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.branched-menu__chevron {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.branched-menu__section.is-open > .branched-menu__trigger .branched-menu__chevron {
+  transform: rotate(180deg);
+}
+
+.branched-menu__branch-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.branched-menu__section.is-open > .branched-menu__branch-wrap {
+  grid-template-rows: 1fr;
+}
+
+.branched-menu__branch-inner {
+  overflow: hidden;
+  position: relative;
+}
+
+.branched-menu__list {
+  position: relative;
+  list-style: none;
+  margin: 2px 0 4px;
+  padding: 0 0 0 28px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--bm-gap);
+}
+
+.branched-menu__lines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.branched-menu__base {
+  fill: none;
+  stroke: var(--bm-line);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.branched-menu__reach {
+  fill: none;
+  stroke: var(--bm-accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition:
+    stroke-dashoffset 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease;
+}
+
+.branched-menu__item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: var(--bm-item-h);
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--bm-muted);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    color 150ms ease,
+    background-color 150ms ease;
+}
+
+.branched-menu__item:hover {
+  color: var(--bm-ink);
+  background: var(--bm-hover-bg);
+}
+
+.branched-menu__item.is-active {
+  color: var(--bm-accent);
+  background: var(--bm-active-bg);
+  font-weight: 600;
+}
+
+.branched-menu__item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.branched-menu__leaf {
+  min-height: 38px;
+  padding: 6px 10px 6px 12px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.branched-menu__item-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .branched-menu__marker,
+  .branched-menu__chevron,
+  .branched-menu__branch-wrap,
+  .branched-menu__reach,
+  .branched-menu__trigger,
+  .branched-menu__item {
+    transition: none;
+  }
+}

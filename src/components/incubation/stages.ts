@@ -27,3 +27,18 @@ export function stageForPath(pathname: string): Stage | undefined {
   const hit = STAGES.filter((s) => s.id !== 'startups' && (pathname === s.href || pathname.startsWith(s.href + '/') || s.links.some((l) => pathname.startsWith(l.href))));
   return hit[0] ?? (pathname === '/dashboard/incubation' ? STAGES.find((s) => s.id === 'startups') : undefined);
 }
+
+/** Filters stage sub-links by the current user's role flags. */
+export function filterStageLinks(stage: Stage, { staff, manager }: { staff: boolean; manager: boolean }): StageLink[] {
+  return stage.links.filter((l) => (!l.staffOnly || staff) && (!l.managerOnly || manager));
+}
+
+/** Returns true when `pathname` matches `href` or a nested route under `href`. */
+export function isStageLinkActive(href: string, pathname: string): boolean {
+  return pathname === href || pathname.startsWith(href + '/');
+}
+
+/** Returns the active sub-link within a stage for the given `pathname`, if any. */
+export function activeStageLink(links: StageLink[], pathname: string): StageLink | undefined {
+  return links.find((l) => isStageLinkActive(l.href, pathname));
+}

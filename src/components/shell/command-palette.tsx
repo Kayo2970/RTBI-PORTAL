@@ -3,7 +3,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Search, Rocket, User, CornerDownLeft } from 'lucide-react';
-import { ALL_NAV_ITEMS, DEEP_LINKS, isDeepLinkVisible, isNavItemVisible } from './nav-config';
+import { ALL_NAV_ITEMS, DEEP_LINKS, isDeepLinkVisible, isNavItemVisible, resolveNavHref } from './nav-config';
 import { getMembers } from '@/lib/local-data';
 import { fetchStartups } from '@/lib/incubation/client';
 
@@ -33,9 +33,31 @@ export function CommandPalette({ open, onClose, user }: { open: boolean; onClose
   }, [open, user.tier]);
 
   const entries = useMemo<Entry[]>(() => {
-    const pages: Entry[] = ALL_NAV_ITEMS.filter((i) => isNavItemVisible(i, user)).map((i) => ({
-      key: 'p:' + i.href, label: i.name, sub: 'Page', href: i.href, kind: 'Page', haystack: `${i.name} ${i.keywords ?? ''}`.toLowerCase(),
-    }));
+    const visiblePillars = ALL_NAV_ITEMS.filter((i) => isNavItemVisible(i, user));
+    const childPages: Entry[] = visiblePillars.flatMap((parent) =>
+      (parent.children ?? [])
+        .filter((c) => isNavItemVisible(c, user))
+        .map((c) => ({
+          key: 'c:' + c.href,
+          label: c.name,
+          sub: parent.name,
+          href: c.href,
+          kind: 'Page' as const,
+          haystack: `${c.name} ${parent.name} ${c.keywords ?? ''}`.toLowerCase(),
+        }))
+    );
+    const pillarPages: Entry[] = visiblePillars.map((i) => {
+      const href = resolveNavHref(i, user);
+      return {
+        key: 'p:' + i.name + ':' + href,
+        label: i.name,
+        sub: 'Section',
+        href,
+        kind: 'Page',
+        haystack: `${i.name} ${i.keywords ?? ''}`.toLowerCase(),
+      };
+    });
+    const pages: Entry[] = [...childPages, ...pillarPages];
     const deep: Entry[] = DEEP_LINKS.filter((l) => isDeepLinkVisible(l, user) && !pages.some((p) => p.href === l.href)).map((l) => ({
       key: 'd:' + l.href, label: l.name, sub: l.parent, href: l.href, kind: 'Page', haystack: `${l.name} ${l.parent} ${l.keywords ?? ''}`.toLowerCase(),
     }));

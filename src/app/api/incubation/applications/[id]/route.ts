@@ -2,7 +2,9 @@ import { NextResponse } from 'next/server';
 import { mutateCollection, readCollection } from '@/lib/server-db';
 import { requireSession, ForbiddenError } from '@/lib/session';
 import { apiError } from '@/lib/api-error';
-import { dispatchEmail } from '@/lib/email-service';
+import { dispatchEmail, wrapInMasterEmailTemplate } from '@/lib/email-service';
+import { renderCommunicationTemplate, type CommunicationTriggerKey, type CommunicationVariableKey } from '@/lib/communication-templates';
+import { getAppBaseUrl } from '@/lib/app-url';
 import { fanOutAutoApproval, cascadeCloseAutoApprovals, type ApprovalPanelMember } from '@/lib/approval-sync';
 import { isStaffTier, isRouteApprover } from '@/lib/permissions-server';
 import { incubationAudit } from '@/lib/incubation/audit-server';
@@ -52,6 +54,38 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 
     const now = new Date();
     const nowIso = now.toISOString();
+    const baseUrl = getAppBaseUrl(request);
+    const appLink = `${baseUrl}/dashboard/incubation/applications`;
+    const sendAppTemplateEmail = async (
+      triggerKey: CommunicationTriggerKey,
+      badgeText: string,
+      headerTitle: string,
+      vars: Partial<Record<CommunicationVariableKey, string>>
+    ) => {
+      const rendered = await renderCommunicationTemplate(triggerKey, {
+        founder_name: app.applicantName,
+        programme_name: 'RTBI Incubation Programme',
+        organisation_name: 'RTBI',
+        link: appLink,
+        ...vars,
+      });
+      const bodyHtml = wrapInMasterEmailTemplate({
+        pageTitle: rendered.subject,
+        headerTitle,
+        headerSubtitle: `Application ${app.id}`,
+        badgeText,
+        badgeColor: '#CC3D19',
+        logoDataUrl: rendered.logoDataUrl,
+        bodyContentHtml: rendered.bodyHtml,
+      });
+      await dispatchEmail({
+        to: app.applicantEmail,
+        category: 'SYSTEM',
+        subject: rendered.subject,
+        bodyText: rendered.bodyText,
+        bodyHtml,
+      });
+    };
     const logEntry = (action: string, detail?: string) => ({ at: nowIso, by: actor.id, action, detail });
     let next: Application = { ...app };
     let afterCommit: (() => Promise<void>) | null = null;
@@ -104,19 +138,33 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
           if (!Number.isFinite(days) || days < min || days > max) return fail(`The response deadline must be ${min}-${max} working days.`);
           const dueBy = addWorkingDays(now, days).toISOString();
           missingDocs = [...missingDocs, ...items.map(item => ({ item, requestedAt: nowIso, dueBy }))];
-          const to = app.applicantEmail;
           afterCommit = async () => {
-            await dispatchEmail({ to, category: 'SYSTEM', subject: `RTBI application ${app.id} — information required`,
-              bodyText: `Dear ${app.applicantName},\n\nTo continue screening application ${app.id}, please send us:\n- ${items.join('\n- ')}\n\nPlease respond by ${dueBy.slice(0, 10)}.\n\nRTBI` }).catch(e => console.error('[incubation] clarification email failed', e));
+            await sendAppTemplateEmail('application_status', 'Application Status', 'Clarification Required', {
+              status,
+              deadline: dueBy.slice(0, 10),
+              round_note: items.join('; '),
+              next_step: `Please send the missing information by ${dueBy.slice(0, 10)}.`,
+            }).catch(e => console.error('[incubation] clarification email failed', e));
           };
         }
         if (outcome !== 'clarification') {
-          const to = app.applicantEmail;
           const crit = str(body.criterion);
-          const text = outcome === 'eligible'
-            ? `Dear ${app.applicantName},\n\nYour application ${app.id} has passed administrative screening and will now go to merit evaluation. This is not a selection decision.\n\nRTBI`
-            : `Dear ${app.applicantName},\n\nYour application ${app.id} did not pass administrative screening.${crit ? `\nCriterion not met: ${crit}` : ''}\n\nRTBI`;
-          afterCommit = async () => { await dispatchEmail({ to, category: 'SYSTEM', subject: `RTBI application ${app.id} — screening ${outcome === 'eligible' ? 'passed' : 'outcome'}`, bodyText: text }).catch(e => console.error('[incubation] screening email failed', e)); };
+          afterCommit = async () => {
+            await sendAppTemplateEmail(
+              'application_status',
+              'Application Status',
+              outcome === 'eligible' ? 'Screening Passed' : 'Screening Outcome',
+              {
+                status,
+                round_note: outcome === 'eligible'
+                  ? 'Your application has passed administrative screening.'
+                  : (crit ? `Criterion not met: ${crit}` : 'Your application did not pass administrative screening.'),
+                next_step: outcome === 'eligible'
+                  ? 'Merit evaluation (this is not a final selection decision).'
+                  : 'Contact RTBI if you have questions.',
+              }
+            ).catch(e => console.error('[incubation] screening email failed', e));
+          };
         }
         next = { ...app, status, missingDocs, screening: { at: nowIso, by: actor.id, checks, outcome, criterion: str(body.criterion) || undefined }, log: [...app.log, logEntry(`Screened: ${outcome}`, str(body.criterion))] };
         break;
@@ -142,11 +190,60 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         if (!assigned.length) return fail('Choose at least one evaluator (tier 1-3).');
         next = { ...app, status: 'Evaluation', assigned, log: [...app.log, logEntry('Evaluators assigned', assigned.map(a => a.name).join(', '))] };
         const newlyAssigned = assigned.filter(a => !(app.assigned || []).some(o => o.memberId === a.memberId));
+        const enteredEvaluation = app.status !== 'Evaluation';
+        const roundTitle = str(body.roundTitle, 200) || 'Merit Evaluation';
+        const roundNote = str(body.roundNote, 1000) || 'Evaluators have been assigned to review your application.';
         afterCommit = async () => {
           for (const a of newlyAssigned) {
             const m = members.find((x: any) => x.id === a.memberId);
             if (m?.email) await dispatchEmail({ to: m.email, category: 'SYSTEM', subject: `RTBI application ${app.id} — you have been assigned`, bodyText: `Dear ${m.name},\n\nYou have been assigned to evaluate application ${app.id}. Please file your conflict-of-interest declaration in the portal before scoring.\n\nRTBI` }).catch(e => console.error('[incubation] assignment email failed', e));
           }
+          if (enteredEvaluation) {
+            await sendAppTemplateEmail('selection_round_started', 'Selection Round', 'Selection Round Started', {
+              status: 'Evaluation',
+              round_title: roundTitle,
+              round_note: roundNote,
+              next_step: 'Your application is currently under evaluation by the committee.',
+            }).catch(e => console.error('[incubation] selection_round_started email failed', e));
+          }
+        };
+        break;
+      }
+
+      case 'selection_round_started': {
+        managerOnly();
+        const roundTitle = str(body.roundTitle, 200) || 'Selection Round';
+        const roundNote = str(body.roundNote, 1000) || '';
+        const nextStep = str(body.nextStep, 500) || 'Please watch for your evaluation schedule.';
+        next = { ...app, log: [...app.log, logEntry('Selection round started', roundTitle)] };
+        afterCommit = async () => {
+          await sendAppTemplateEmail('selection_round_started', 'Selection Round', `Round Started: ${roundTitle}`, {
+            status: app.status,
+            round_title: roundTitle,
+            round_note: roundNote,
+            next_step: nextStep,
+          }).catch(e => console.error('[incubation] selection_round_started email failed', e));
+        };
+        break;
+      }
+
+      case 'selection_round_completed': {
+        managerOnly();
+        const roundTitle = str(body.roundTitle, 200) || 'Selection Round';
+        const meetingTime = str(body.meetingTime, 200) || '';
+        const meetingLink = str(body.meetingLink, 500) || '';
+        const roundNote = str(body.roundNote, 1000) || '';
+        const nextStep = str(body.nextStep, 500) || 'Join the scheduled review meeting or await final outcome.';
+        next = { ...app, log: [...app.log, logEntry('Selection round completed', `${roundTitle}${meetingTime ? ` · ${meetingTime}` : ''}`)] };
+        afterCommit = async () => {
+          await sendAppTemplateEmail('selection_round_completed', 'Selection Round Update', `${roundTitle} Update`, {
+            status: app.status,
+            round_title: roundTitle,
+            meeting_time: meetingTime,
+            meeting_link: meetingLink,
+            round_note: roundNote,
+            next_step: nextStep,
+          }).catch(e => console.error('[incubation] selection_round_completed email failed', e));
         };
         break;
       }
@@ -274,15 +371,31 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         next = reopen
           ? { ...withoutDecision, status: 'Clarification required', log: [...app.log, logEntry('Further information required (approved)', `ref ${ref}${selfNote ? ' · ' + selfNote : ''}`)] } as Application
           : { ...app, status: 'Decision final', decision, startupId, log: [...app.log, logEntry('Decision finalised', `${decision.option} — ref ${ref}${selfNote ? ' · ' + selfNote : ''}`)] };
-        const to = app.applicantEmail;
         afterCommit = async () => {
           await cascadeCloseAutoApprovals('incubation', app.id, 'approved', actor.name).catch(() => {});
-          const lines = [`Dear ${app.applicantName},`, '', `Your application ${app.id} has been reviewed. Outcome: ${decision.option}.`];
-          if (decision.conditions) lines.push(`Conditions: ${decision.conditions}`);
-          if (decision.option === 'Not selected' && decision.reasonCategory) lines.push(`Reason category: ${decision.reasonCategory}`);
-          if (reopen) lines.push('', 'We need more information before a decision can be made. We will write to you with what is missing and a deadline.', '', 'RTBI');
-          else lines.push('', 'A selection decision does not by itself activate services. An admission letter and agreement will follow where applicable.', '', 'RTBI');
-          await dispatchEmail({ to, category: 'SYSTEM', subject: `RTBI application ${app.id} — outcome`, bodyText: lines.join('\n') }).catch(e => console.error('[incubation] decision email failed', e));
+          const isEnrolled = decision.option === 'Selected' || decision.option === 'Selected subject to conditions';
+          const noteParts: string[] = [];
+          if (decision.conditions) noteParts.push(`Conditions: ${decision.conditions}`);
+          if (decision.option === 'Not selected' && decision.reasonCategory) noteParts.push(`Reason category: ${decision.reasonCategory}`);
+          if (decision.notes) noteParts.push(decision.notes);
+
+          if (isEnrolled) {
+            await sendAppTemplateEmail('selection_enrolled', 'Selected & Enrolled', 'Congratulations — Selected & Enrolled', {
+              status: decision.option,
+              round_note: noteParts.join(' · '),
+              next_step: decision.conditions
+                ? `Complete conditions (${decision.conditions}). An admission letter and agreement will follow.`
+                : 'An admission letter and agreement will follow where applicable.',
+            }).catch(e => console.error('[incubation] selection_enrolled email failed', e));
+          } else {
+            await sendAppTemplateEmail('application_status', 'Application Outcome', 'Application Outcome', {
+              status: reopen ? 'Clarification required' : decision.option,
+              round_note: noteParts.join(' · '),
+              next_step: reopen
+                ? 'We need more information before a decision can be made. We will write to you with what is missing and a deadline.'
+                : 'A selection decision does not by itself activate services. An admission letter and agreement will follow where applicable.',
+            }).catch(e => console.error('[incubation] decision email failed', e));
+          }
         };
         break;
       }
@@ -292,6 +405,13 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         const reason = str(body.reason, 500);
         if (!reason) return fail('Record why the application is withdrawn (for example, the applicant asked in writing).');
         next = { ...app, status: 'Withdrawn', log: [...app.log, logEntry('Application withdrawn', reason)] };
+        afterCommit = async () => {
+          await sendAppTemplateEmail('application_status', 'Application Status', 'Application Withdrawn', {
+            status: 'Withdrawn',
+            round_note: reason,
+            next_step: 'No further action is required.',
+          }).catch(e => console.error('[incubation] withdrawal email failed', e));
+        };
         break;
       }
 

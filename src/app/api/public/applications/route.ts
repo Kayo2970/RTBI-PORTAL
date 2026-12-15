@@ -2,7 +2,9 @@ import { NextResponse } from 'next/server';
 import { mutateCollection } from '@/lib/server-db';
 import { saveBase64File, deleteStoredFilesForRecord } from '@/lib/file-storage';
 import { apiError } from '@/lib/api-error';
-import { dispatchEmail } from '@/lib/email-service';
+import { dispatchEmail, wrapInMasterEmailTemplate } from '@/lib/email-service';
+import { renderCommunicationTemplate } from '@/lib/communication-templates';
+import { getAppBaseUrl } from '@/lib/app-url';
 import { loadSettings } from '@/lib/incubation/records-server';
 import { nextApplicationId } from '@/lib/incubation/applications-server';
 import { addWorkingDays } from '@/lib/incubation/rules';
@@ -73,9 +75,30 @@ export async function POST(request: Request) {
 
     // Automatic acknowledgement (timestamped, with the application ID).
     try {
+      const baseUrl = getAppBaseUrl(request);
+      const rendered = await renderCommunicationTemplate('application_received', {
+        founder_name: applicantName,
+        programme_name: 'RTBI Incubation Programme',
+        organisation_name: 'RTBI',
+        status: 'Received',
+        next_step: `Administrative screening (Reference ID: ${created.id})`,
+        link: `${baseUrl}/dashboard/incubation/applications`,
+      });
+      const bodyHtml = wrapInMasterEmailTemplate({
+        pageTitle: rendered.subject,
+        headerTitle: 'Application Received',
+        headerSubtitle: `Reference ID: ${created.id}`,
+        badgeText: 'Application Received',
+        badgeColor: '#CC3D19',
+        logoDataUrl: rendered.logoDataUrl,
+        bodyContentHtml: rendered.bodyHtml,
+      });
       await dispatchEmail({
-        to: applicantEmail, category: 'SYSTEM', subject: `RTBI application received — ${created.id}`,
-        bodyText: `Dear ${applicantName},\n\nWe have received your application for the RTBI incubation programme.\nYour application ID is ${created.id} (received ${now.toISOString().slice(0, 10)}).\n\nScreening is administrative and does not replace merit evaluation. If anything is missing we will write to you with a deadline. Please quote this ID in any correspondence.\n\nRTBI`,
+        to: applicantEmail,
+        category: 'SYSTEM',
+        subject: rendered.subject,
+        bodyText: rendered.bodyText,
+        bodyHtml,
       });
       await mutateCollection<Application>('applications', cur => cur.map(a => (a.id === created.id
         ? { ...a, acknowledgedAt: new Date().toISOString(), log: [...a.log, { at: new Date().toISOString(), by: 'system', action: 'Acknowledgement emailed' }] } : a)));

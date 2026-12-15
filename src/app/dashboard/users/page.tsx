@@ -47,11 +47,12 @@ import { StartupDocumentsPicker } from '@/components/incubation/startup-document
 import { fetchStartups, createStartup, type Startup, type DocUpload } from '@/lib/incubation/client';
 import { LockedDevicesPanel } from '@/components/locked-devices-panel';
 
-const TIERS: { tier: 1 | 2 | 3 | 4; label: MemberDivision; blurb: string }[] = [
+const TIERS: { tier: 1 | 2 | 3 | 4 | 5; label: MemberDivision; blurb: string }[] = [
   { tier: 1, label: 'Super User', blurb: 'Full system control' },
   { tier: 2, label: 'CEO', blurb: 'Leadership oversight' },
   { tier: 3, label: 'Employee', blurb: 'Day-to-day operations' },
   { tier: 4, label: 'Startup', blurb: 'Incubated startups' },
+  { tier: 5, label: 'Mentor', blurb: 'Advisors & mentors (zero access)' },
 ];
 
 const tierBadge: Record<number, string> = {
@@ -59,6 +60,7 @@ const tierBadge: Record<number, string> = {
   2: 'bg-accent/15 text-accent-strong dark:text-accent-soft border-accent/30',
   3: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
   4: 'bg-purple-500/15 text-purple-400 border-purple-500/30',
+  5: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
 };
 
 export default function UsersPage() {
@@ -79,7 +81,7 @@ export default function UsersPage() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [employeeId, setEmployeeId] = useState('');
-  const [tier, setTier] = useState<1 | 2 | 3 | 4>(3);
+  const [tier, setTier] = useState<1 | 2 | 3 | 4 | 5>(3);
   const [role, setRole] = useState('');
   const [selectedPolicyIds, setSelectedPolicyIds] = useState<string[]>([]);
   const [selectedStartupId, setSelectedStartupId] = useState('');
@@ -167,11 +169,12 @@ export default function UsersPage() {
     setFormError('');
   };
 
-  const handleOpenAddForm = (defaultTier?: 1 | 2 | 3 | 4) => {
+  const handleOpenAddForm = (defaultTier?: 1 | 2 | 3 | 4 | 5) => {
     resetForm();
     if (defaultTier) {
       setTier(defaultTier);
       if (defaultTier === 4) setRole('Startup');
+      if (defaultTier === 5) setRole('Mentor');
     }
     setShowForm(true);
   };
@@ -223,7 +226,7 @@ export default function UsersPage() {
         }
       }
 
-      const finalEmpId = tier === 4 ? undefined : (employeeId.trim() || generateNextEmployeeId(members));
+      const finalEmpId = tier >= 4 ? undefined : (employeeId.trim() || generateNextEmployeeId(members));
       const created = await addMember({
         name: name.trim(),
         email: email.trim().toLowerCase(),
@@ -280,7 +283,7 @@ export default function UsersPage() {
     }
   };
 
-  const changeTier = (m: Member, next: 1 | 2 | 3 | 4) => {
+  const changeTier = (m: Member, next: 1 | 2 | 3 | 4 | 5) => {
     if (m.tier === next) return;
     try {
       updateMember(m.id, { tier: next, division: TIER_LABELS[next], ...(next !== 3 && m.externalReviewer ? { externalReviewer: false } : {}), ...(m.role === tierLabel(m.tier) ? { role: TIER_LABELS[next] } : {}) }, actorName);
@@ -615,11 +618,11 @@ export default function UsersPage() {
                         ) : (
                           <select
                             value={m.tier}
-                            onChange={e => changeTier(m, Number(e.target.value) as 1 | 2 | 3 | 4)}
+                            onChange={e => changeTier(m, Number(e.target.value) as 1 | 2 | 3 | 4 | 5)}
                             disabled={terminated}
                             className="px-2 py-1 rounded-lg bg-theme-sidebar/60 border border-theme-border/30 text-xs text-theme-text-primary outline-none focus:border-accent cursor-pointer"
                           >
-                            {TIERS.filter(t => t.tier < 4).map(t => (
+                            {TIERS.filter(t => t.tier !== 4).map(t => (
                               <option key={t.tier} value={t.tier}>
                                 {t.tier} · {t.label}
                               </option>
@@ -1019,6 +1022,7 @@ export default function UsersPage() {
                     onClick={() => {
                       setTier(t.tier);
                       if (t.tier === 4) setRole('Startup');
+                      if (t.tier === 5) setRole('Mentor');
                     }}
                     className={`px-3 py-2 rounded-xl border text-left text-xs cursor-pointer transition-all ${
                       tier === t.tier
@@ -1048,7 +1052,7 @@ export default function UsersPage() {
             </label>
 
             {/* Initial Access & Group Policies Section (Employees Only) */}
-            {tier !== 4 && (
+            {tier < 4 && (
               <div className="space-y-2 pt-2 border-t border-theme-border/20">
                 <div className="flex items-center justify-between">
                   <div>

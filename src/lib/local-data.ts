@@ -70,8 +70,8 @@ export function authHeaders(extra?: Record<string, string>): Record<string, stri
   return { ...(extra || {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) };
 }
 
-/** Mirrors the four portal tiers: 1 = Super User, 2 = CEO, 3 = Employee, 4 = Startup. */
-export type MemberDivision = 'Super User' | 'CEO' | 'Employee' | 'Startup';
+/** Mirrors the five portal tiers: 1 = Super User, 2 = CEO, 3 = Employee, 4 = Startup, 5 = Mentor. */
+export type MemberDivision = 'Super User' | 'CEO' | 'Employee' | 'Startup' | 'Mentor';
 
 export interface Member {
   id: string;

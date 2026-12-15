@@ -29,8 +29,15 @@ export const TIER_SUPER_USER = 1;
 export const TIER_CEO = 2;
 export const TIER_EMPLOYEE = 3;
 export const TIER_STARTUP = 4;
-export type TierNumber = 1 | 2 | 3 | 4;
-export const TIER_LABELS: Record<TierNumber, 'Super User' | 'CEO' | 'Employee' | 'Startup'> = { 1: 'Super User', 2: 'CEO', 3: 'Employee', 4: 'Startup' };
+export const TIER_MENTOR = 5;
+export type TierNumber = 1 | 2 | 3 | 4 | 5;
+export const TIER_LABELS: Record<TierNumber, 'Super User' | 'CEO' | 'Employee' | 'Startup' | 'Mentor'> = {
+  1: 'Super User',
+  2: 'CEO',
+  3: 'Employee',
+  4: 'Startup',
+  5: 'Mentor',
+};
 
 /** Human label for a tier number (falls back to "Member" for legacy/unknown values). */
 export function tierLabel(tier: number | undefined | null): string {
@@ -57,6 +64,10 @@ export function isEmployee(user: SessionUser): boolean {
 
 export function isStartup(user: SessionUser): boolean {
   return !!user && user.tier === TIER_STARTUP;
+}
+
+export function isMentor(user: SessionUser): boolean {
+  return !!user && user.tier === TIER_MENTOR;
 }
 
 export function isExecutiveRole(user: SessionUser): boolean {

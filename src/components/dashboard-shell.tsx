@@ -75,7 +75,8 @@ import { PromotionModal, PromotionData } from '@/components/promotion-modal';
 import { SyncStatusPill } from '@/components/ui/sync-status-pill';
 import { Avatar } from '@/components/ui/avatar';
 import { CommandPalette } from '@/components/shell/command-palette';
-import { NAV_GROUPS, ALL_NAV_ITEMS, isNavItemVisible, findActiveItem } from '@/components/shell/nav-config';
+import { BranchedMenu, type BranchedMenuSection } from '@/components/shell/branched-menu';
+import { NAV_GROUPS, ALL_NAV_ITEMS, isNavItemVisible, findActiveItem, findActiveChild, resolveNavHref } from '@/components/shell/nav-config';
 
 const navSections = NAV_GROUPS;
 const allSidebarItems = ALL_NAV_ITEMS;
@@ -164,9 +165,22 @@ export default function DashboardShell({ children }: { children: React.ReactNode
   const isExternalReviewerUser = user.tier === 3 && (user as any).externalReviewer === true;
   const externalAllowed = (href: string) => href.startsWith('/dashboard/incubation/applications') || href.startsWith('/dashboard/settings') || href.startsWith('/dashboard/approvals');
   const visibleNav = navSections
-    .map(section => ({ ...section, items: section.items
-      .filter(item => !isExternalReviewerUser || externalAllowed(item.href) || !!item.externalHref)
-      .map(item => (isExternalReviewerUser && item.externalHref ? { ...item, href: item.externalHref } : item)) }))
+    .map(section => ({
+      ...section,
+      items: section.items
+        .filter(item =>
+          !isExternalReviewerUser ||
+          externalAllowed(item.href) ||
+          !!item.externalHref ||
+          !!item.children?.some(c => externalAllowed(c.href))
+        )
+        .map(item => {
+          if (!isExternalReviewerUser) return item;
+          const allowedChildren = item.children?.filter(c => externalAllowed(c.href));
+          const resolvedHref = item.externalHref ?? allowedChildren?.[0]?.href ?? item.href;
+          return { ...item, href: resolvedHref, children: allowedChildren };
+        }),
+    }))
     .filter(section => section.items.length > 0);
   useEffect(() => {
     if (isExternalReviewerUser && isAuthenticated && !externalAllowed(pathname)) router.replace('/dashboard/incubation/applications');
@@ -842,10 +856,14 @@ export default function DashboardShell({ children }: { children: React.ReactNode
 
   // Exactly one nav item is active: the longest matching prefix.
   const activeItem = findActiveItem(pathname) || allSidebarItems[0];
+  const activeChild = findActiveChild(activeItem, pathname);
+  const visibleSubNav = (activeItem.children ?? []).filter(
+    (c) => isNavItemVisible(c, user) && (!isExternalReviewerUser || externalAllowed(c.href))
+  );
+  const activeMenuValue = activeChild?.href ?? resolveNavHref(activeItem, user);
 
-  // Command palette (Ctrl/Cmd+K) and the collapsed "More" nav group.
+  // Command palette (Ctrl/Cmd+K).
   const [isPaletteOpen, setIsPaletteOpen] = useState(false);
-  const [isMoreOpen, setIsMoreOpen] = useState(false);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setIsPaletteOpen(o => !o); }
@@ -861,45 +879,72 @@ export default function DashboardShell({ children }: { children: React.ReactNode
   }, [isMobileMenuOpen]);
 
   // One renderer for desktop sidebar and mobile drawer so both stay identical.
+  const branchedSections: BranchedMenuSection[] = visibleNav.flatMap((section) =>
+    section.items
+      .filter((item) => isNavItemVisible(item, user))
+      .map((item) => {
+        const Icon = item.icon;
+        const allowedChildren = (item.children ?? []).filter(
+          (c) => isNavItemVisible(c, user) && (!isExternalReviewerUser || externalAllowed(c.href))
+        );
+        if (allowedChildren.length > 0) {
+          return {
+            id: item.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+            label: item.name,
+            group: section.title,
+            icon: <Icon className="h-4 w-4 shrink-0" />,
+            items: allowedChildren.map((c) => {
+              const ChildIcon = c.icon;
+              return {
+                label: c.name,
+                value: c.href,
+                icon: <ChildIcon className="h-3.5 w-3.5 shrink-0" />,
+              };
+            }),
+          };
+        }
+        return {
+          id: item.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+          label: item.name,
+          group: section.title,
+          icon: <Icon className="h-4 w-4 shrink-0" />,
+          value: resolveNavHref(item, user),
+        };
+      })
+  );
+
   const renderNav = (showLabels: boolean, onNavigate?: () => void) => (
     <nav aria-label="Main" className="flex-1 overflow-y-auto p-3 space-y-5">
-      {visibleNav.map((section) => {
-        const items = section.items.filter(item => isNavItemVisible(item, user));
-        if (items.length === 0) return null;
-        const hasActive = items.some(i => i.name === activeItem.name);
-        const expanded = !section.collapsible || isMoreOpen || hasActive;
-        const headingId = `nav-${section.id}`;
-        return (
-          <div key={section.id} className="space-y-1">
-            {section.collapsible ? (
-              <button
-                type="button"
-                onClick={() => setIsMoreOpen(o => !o)}
-                aria-expanded={expanded}
-                aria-controls={headingId}
-                title={showLabels ? undefined : `${section.title} modules`}
-                className={`flex w-full items-center min-h-11 rounded-xl text-xs font-bold uppercase tracking-wider text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-border/20 ${showLabels ? 'px-3.5 justify-between' : 'justify-center'}`}
-              >
-                {showLabels ? <><span>{section.title}</span><ChevronDown className={`h-4 w-4 transition-transform ${expanded ? 'rotate-180' : ''}`} aria-hidden="true" /></> : <MoreHorizontal className="h-5 w-5" aria-hidden="true" />}
-              </button>
-            ) : showLabels ? (
-              <h3 className="px-3.5 text-xs font-bold text-theme-text-secondary uppercase tracking-wider mb-1">{section.title}</h3>
-            ) : (
+      {showLabels ? (
+        <BranchedMenu
+          sections={branchedSections}
+          activeValue={activeMenuValue}
+          onSelect={(value) => {
+            router.push(value);
+            onNavigate?.();
+          }}
+        />
+      ) : (
+        visibleNav.map((section) => {
+          const items = section.items.filter(item => isNavItemVisible(item, user));
+          if (items.length === 0) return null;
+          const headingId = `nav-${section.id}`;
+          return (
+            <div key={section.id} className="space-y-1">
               <div className="mx-3 border-t border-theme-border/60 first:hidden" role="separator" />
-            )}
-            {expanded && (
               <ul id={headingId} className="space-y-1">
                 {items.map((item) => {
                   const Icon = item.icon;
                   const isActive = item.name === activeItem.name;
+                  const targetHref = resolveNavHref(item, user);
                   return (
-                    <li key={item.href}>
+                    <li key={item.name}>
                       <Link
-                        href={item.href}
+                        href={targetHref}
                         onClick={onNavigate}
                         aria-current={isActive ? 'page' : undefined}
-                        title={showLabels ? undefined : item.name}
-                        className={`relative flex items-center gap-3 min-h-11 rounded-xl text-sm font-semibold whitespace-nowrap transition-colors ${showLabels ? 'px-3.5' : 'justify-center'} ${
+                        title={item.name}
+                        className={`relative flex items-center justify-center min-h-11 rounded-xl text-sm font-semibold whitespace-nowrap transition-colors ${
                           isActive
                             ? 'bg-primary text-white dark:bg-white/15'
                             : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-border/20'
@@ -907,16 +952,16 @@ export default function DashboardShell({ children }: { children: React.ReactNode
                       >
                         {isActive && <span className="absolute left-0 top-2 bottom-2 w-1 rounded-full bg-accent-soft" aria-hidden="true" />}
                         <Icon className="h-5 w-5 shrink-0" />
-                        {showLabels ? item.name : <span className="sr-only">{item.name}</span>}
+                        <span className="sr-only">{item.name}</span>
                       </Link>
                     </li>
                   );
                 })}
               </ul>
-            )}
-          </div>
-        );
-      })}
+            </div>
+          );
+        })
+      )}
     </nav>
   );
 
@@ -1623,6 +1668,37 @@ export default function DashboardShell({ children }: { children: React.ReactNode
         </header>
 
         <BackgroundTaskTray offsetClass={isSidebarCollapsed ? 'md:left-24' : 'md:left-[17rem]'} />
+
+        {/* Contextual sub-navigation bar: only shown when the sidebar is collapsed (or on mobile), so expanded desktop sidebar shows only one main menu + one sub-menu at a time */}
+        {!activeItem.hideSubNav && visibleSubNav.length >= 2 && (
+          <nav
+            aria-label={`${activeItem.name} sections`}
+            className={`${isSidebarCollapsed ? '' : 'md:hidden '}bg-theme-card border-b border-theme-border px-4 md:px-8 overflow-x-auto shrink-0`}
+          >
+            <ul className="flex gap-1 min-w-max">
+              {visibleSubNav.map((child) => {
+                const ChildIcon = child.icon;
+                const isChildActive = activeChild ? activeChild.href === child.href : (pathname === child.href || pathname.startsWith(child.href + '/'));
+                return (
+                  <li key={child.href}>
+                    <Link
+                      href={child.href}
+                      aria-current={isChildActive ? 'page' : undefined}
+                      className={`inline-flex items-center gap-2 min-h-11 px-3.5 text-sm font-semibold border-b-2 -mb-px whitespace-nowrap transition-colors ${
+                        isChildActive
+                          ? 'border-accent text-theme-text-primary'
+                          : 'border-transparent text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-border/20'
+                      }`}
+                    >
+                      <ChildIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>{child.name}</span>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          </nav>
+        )}
 
         {/* Dashboard Pages Content */}
         <main id="main-content" tabIndex={-1} className="flex-1 overflow-x-hidden outline-none">

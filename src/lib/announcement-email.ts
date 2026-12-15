@@ -1,6 +1,8 @@
 import { readCollection, mutateCollection } from './server-db';
-import { dispatchEmail, generateAnnouncementEmailTemplate } from './email-service';
+import { dispatchEmail, wrapInMasterEmailTemplate } from './email-service';
 import { resolveAnnouncementRecipients } from './announcement-scope';
+import { renderCommunicationTemplate } from './communication-templates';
+import { getAppBaseUrl } from './app-url';
 import type { Member, EventItem } from './local-data';
 
 /**
@@ -27,19 +29,33 @@ export async function dispatchAnnouncementEmails(announcement: any): Promise<boo
       return false;
     }
 
+    const baseUrl = getAppBaseUrl();
+    const link = `${baseUrl}/dashboard/announcements`;
+
     await Promise.all(
-      recipients.map((member) => {
-        const template = generateAnnouncementEmailTemplate(
-          member.name,
-          announcement.title,
-          announcement.content,
-          authorName
-        );
+      recipients.map(async (member) => {
+        const rendered = await renderCommunicationTemplate('announcement', {
+          founder_name: member.name,
+          announcement_title: announcement.title || 'Announcement',
+          round_note: announcement.content || '',
+          organisation_name: 'RTBI',
+          programme_name: 'RTBI Operations',
+          link,
+        });
+        const bodyHtml = wrapInMasterEmailTemplate({
+          pageTitle: rendered.subject,
+          headerTitle: announcement.title || rendered.subject,
+          headerSubtitle: `Published by ${authorName}`,
+          badgeText: 'Official Announcement',
+          badgeColor: '#CC3D19',
+          logoDataUrl: rendered.logoDataUrl,
+          bodyContentHtml: rendered.bodyHtml,
+        });
         return dispatchEmail({
           to: member.email,
-          subject: template.subject,
-          bodyText: template.bodyText,
-          bodyHtml: template.bodyHtml,
+          subject: rendered.subject,
+          bodyText: rendered.bodyText,
+          bodyHtml,
           category: 'ANNOUNCEMENT',
         });
       })

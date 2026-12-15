@@ -1,0 +1,481 @@
+import { mutateCollection, readCollection } from './server-db';
+
+export interface ChatRoomRecord {
+  id: string;
+  kind: 'channel';
+  name: string;
+  description?: string;
+  staffOnly?: boolean;
+  createdAt: string;
+  createdBy?: string;
+}
+
+export interface ChatReadStateRecord {
+  id: string; // `${memberId}::${roomId}`
+  memberId: string;
+  roomId: string;
+  lastReadAt: string;
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  roomId: string;
+  senderId: string;
+  senderName: string;
+  senderRole?: string;
+  senderTier?: number;
+  body: string;
+  createdAt: string;
+}
+
+export interface ChatMemberDirectoryItem {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  tier: number;
+  avatarUrl?: string;
+}
+
+export interface ChatRoomSummary {
+  id: string;
+  kind: 'channel' | 'dm';
+  name: string;
+  description?: string;
+  staffOnly: boolean;
+  peer?: ChatMemberDirectoryItem;
+  lastMessagePreview?: string;
+  lastMessageAt?: string;
+  unreadCount: number;
+}
+
+export interface ChatActor {
+  id: string;
+  name?: string;
+  email?: string;
+  role?: string;
+  tier?: number;
+}
+
+export interface TeamMessageRecord {
+  id: string;
+  founderKey: string;
+  founderEmail: string;
+  founderName: string;
+  direction: 'outbound' | 'inbound';
+  subject: string;
+  body: string;
+  createdAt: string;
+  actorName?: string;
+  actorId?: string;
+}
+
+function isStaffActor(actor: ChatActor | null | undefined): boolean {
+  return typeof actor?.tier === 'number' && actor.tier <= 3;
+}
+
+function toDirectoryItem(member: any): ChatMemberDirectoryItem {
+  const tier = typeof member?.tier === 'number' ? member.tier : 4;
+  return {
+    id: String(member.id),
+    name: String(member.name || member.email || 'Member'),
+    email: String(member.email || ''),
+    role: String(member.role || (tier === 4 ? 'Founder' : 'Staff')),
+    tier,
+    avatarUrl: member.avatarUrl || undefined,
+  };
+}
+
+export function makeDmRoomId(idA: string, idB: string): string {
+  const [a, b] = [String(idA), String(idB)].sort();
+  return `dm:${a}:${b}`;
+}
+
+export function parseDmRoomId(roomId: string): [string, string] | null {
+  if (!roomId || !roomId.startsWith('dm:')) return null;
+  const parts = roomId.split(':');
+  if (parts.length !== 3 || !parts[1] || !parts[2]) return null;
+  return [parts[1], parts[2]];
+}
+
+async function ensureDefaultChannels(): Promise<ChatRoomRecord[]> {
+  const existing = await readCollection<ChatRoomRecord>('chatRooms');
+  if (existing && existing.length > 0) return existing;
+
+  const now = new Date().toISOString();
+  const defaults: ChatRoomRecord[] = [
+    {
+      id: 'general',
+      kind: 'channel',
+      name: 'General',
+      description: 'Open workspace for founders and the RTBI team.',
+      staffOnly: false,
+      createdAt: now,
+      createdBy: 'system',
+    },
+    {
+      id: 'programme-updates',
+      kind: 'channel',
+      name: 'Programme Updates',
+      description: 'Cohort milestones, demo days, and programme notices.',
+      staffOnly: false,
+      createdAt: now,
+      createdBy: 'system',
+    },
+    {
+      id: 'staff-lounge',
+      kind: 'channel',
+      name: 'Staff Lounge',
+      description: 'Internal RTBI staff coordination.',
+      staffOnly: true,
+      createdAt: now,
+      createdBy: 'system',
+    },
+  ];
+
+  return mutateCollection<ChatRoomRecord>('chatRooms', (current) =>
+    current && current.length > 0 ? current : defaults
+  );
+}
+
+async function markRoomRead(memberId: string, roomId: string): Promise<void> {
+  const id = `${memberId}::${roomId}`;
+  const now = new Date().toISOString();
+  await mutateCollection<ChatReadStateRecord>('chatReadState', (current) => {
+    const rest = (current || []).filter((r) => r.id !== id);
+    return [...rest, { id, memberId, roomId, lastReadAt: now }];
+  });
+}
+
+function isValidChatMessage(m: any): m is ChatMessageRecord {
+  return Boolean(m && typeof m.roomId === 'string' && typeof m.body === 'string' && typeof m.createdAt === 'string');
+}
+
+function buildUnreadCount(
+  roomMessages: ChatMessageRecord[],
+  actorId: string,
+  lastReadAt?: string
+): number {
+  const lastReadMs = lastReadAt ? new Date(lastReadAt).getTime() : 0;
+  let count = 0;
+  for (const msg of roomMessages) {
+    if (msg.senderId === actorId) continue;
+    const msgMs = new Date(msg.createdAt).getTime();
+    if (!lastReadAt || msgMs > lastReadMs) count += 1;
+  }
+  return count;
+}
+
+function toPreview(body: string | undefined): string {
+  return String(body ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
+export async function listChatWorkspace(actor: ChatActor): Promise<{
+  currentUserId: string;
+  rooms: ChatRoomSummary[];
+  directory: ChatMemberDirectoryItem[];
+}> {
+  const [channels, members, rawMessages, readStates] = await Promise.all([
+    ensureDefaultChannels(),
+    readCollection<any>('members'),
+    readCollection<any>('teamMessages'),
+    readCollection<ChatReadStateRecord>('chatReadState'),
+  ]);
+
+  const isStaff = isStaffActor(actor);
+  const activeMembers = (members || []).filter((m) => m && m.id && m.status !== 'Terminated');
+  const memberById = new Map<string, any>(activeMembers.map((m) => [String(m.id), m]));
+
+  const directory = activeMembers
+    .filter((m) => String(m.id) !== String(actor.id))
+    .map(toDirectoryItem)
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  const readMap = new Map<string, string>();
+  for (const rs of readStates || []) {
+    if (rs?.memberId === actor.id && rs?.roomId) {
+      readMap.set(rs.roomId, rs.lastReadAt);
+    }
+  }
+
+  const messagesByRoom = new Map<string, ChatMessageRecord[]>();
+  for (const msg of rawMessages || []) {
+    if (!isValidChatMessage(msg)) continue;
+    const list = messagesByRoom.get(msg.roomId);
+    if (list) list.push(msg);
+    else messagesByRoom.set(msg.roomId, [msg]);
+  }
+  for (const list of messagesByRoom.values()) {
+    list.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+  }
+
+  const rooms: ChatRoomSummary[] = [];
+
+  for (const ch of channels) {
+    if (ch.staffOnly && !isStaff) continue;
+    const msgs = messagesByRoom.get(ch.id) || [];
+    const last = msgs[msgs.length - 1];
+    rooms.push({
+      id: ch.id,
+      kind: 'channel',
+      name: ch.name,
+      description: ch.description,
+      staffOnly: Boolean(ch.staffOnly),
+      lastMessagePreview: last ? toPreview(last.body) : undefined,
+      lastMessageAt: last?.createdAt,
+      unreadCount: buildUnreadCount(msgs, actor.id, readMap.get(ch.id)),
+    });
+  }
+
+  for (const [roomId, msgs] of messagesByRoom.entries()) {
+    const pair = parseDmRoomId(roomId);
+    if (!pair) continue;
+    const [idA, idB] = pair;
+    if (idA !== actor.id && idB !== actor.id) continue;
+    const peerId = idA === actor.id ? idB : idA;
+    const peerRaw = memberById.get(peerId);
+    if (!peerRaw) continue;
+    const peer = toDirectoryItem(peerRaw);
+    const last = msgs[msgs.length - 1];
+    rooms.push({
+      id: roomId,
+      kind: 'dm',
+      name: peer.name,
+      staffOnly: false,
+      peer,
+      lastMessagePreview: last ? toPreview(last.body) : undefined,
+      lastMessageAt: last?.createdAt,
+      unreadCount: buildUnreadCount(msgs, actor.id, readMap.get(roomId)),
+    });
+  }
+
+  rooms.sort((a, b) => {
+    const ta = a.lastMessageAt ? new Date(a.lastMessageAt).getTime() : 0;
+    const tb = b.lastMessageAt ? new Date(b.lastMessageAt).getTime() : 0;
+    if (tb !== ta) return tb - ta;
+    if (a.kind !== b.kind) return a.kind === 'channel' ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  return {
+    currentUserId: actor.id,
+    rooms,
+    directory,
+  };
+}
+
+async function resolveRoomForActor(
+  actor: ChatActor,
+  roomId: string
+): Promise<ChatRoomSummary | null> {
+  const dmPair = parseDmRoomId(roomId);
+  if (dmPair) {
+    const [idA, idB] = dmPair;
+    if (idA !== actor.id && idB !== actor.id) return null;
+    const peerId = idA === actor.id ? idB : idA;
+    const members = await readCollection<any>('members');
+    const peerRaw = (members || []).find((m) => String(m?.id) === peerId && m?.status !== 'Terminated');
+    if (!peerRaw) return null;
+    const peer = toDirectoryItem(peerRaw);
+    return {
+      id: roomId,
+      kind: 'dm',
+      name: peer.name,
+      staffOnly: false,
+      peer,
+      unreadCount: 0,
+    };
+  }
+
+  const channels = await ensureDefaultChannels();
+  const ch = channels.find((c) => c.id === roomId);
+  if (!ch) return null;
+  if (ch.staffOnly && !isStaffActor(actor)) return null;
+  return {
+    id: ch.id,
+    kind: 'channel',
+    name: ch.name,
+    description: ch.description,
+    staffOnly: Boolean(ch.staffOnly),
+    unreadCount: 0,
+  };
+}
+
+export async function getChatRoomMessages(
+  actor: ChatActor,
+  roomId: string
+): Promise<{ room: ChatRoomSummary; messages: ChatMessageRecord[] } | null> {
+  const room = await resolveRoomForActor(actor, roomId);
+  if (!room) return null;
+
+  const rawMessages = await readCollection<any>('teamMessages');
+  const messages = (rawMessages || [])
+    .filter((m): m is ChatMessageRecord => isValidChatMessage(m) && m.roomId === roomId)
+    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+
+  await markRoomRead(actor.id, roomId);
+
+  const last = messages[messages.length - 1];
+  return {
+    room: {
+      ...room,
+      lastMessagePreview: last ? toPreview(last.body) : undefined,
+      lastMessageAt: last?.createdAt,
+      unreadCount: 0,
+    },
+    messages,
+  };
+}
+
+export async function sendChatMessage(
+  actor: ChatActor,
+  input: { roomId?: string; recipientId?: string; body: string }
+): Promise<{ message: ChatMessageRecord; room: ChatRoomSummary }> {
+  const body = String(input.body ?? '').trim();
+  if (!body) {
+    throw new Error('Message body cannot be empty.');
+  }
+
+  let targetRoomId = String(input.roomId ?? '').trim();
+  if (input.recipientId) {
+    const recipientId = String(input.recipientId).trim();
+    if (!recipientId || recipientId === actor.id) {
+      throw new Error('A valid recipient member is required.');
+    }
+    targetRoomId = makeDmRoomId(actor.id, recipientId);
+  }
+
+  if (!targetRoomId) {
+    throw new Error('Either roomId or recipientId is required.');
+  }
+
+  const room = await resolveRoomForActor(actor, targetRoomId);
+  if (!room) {
+    throw new Error('Chat room not found or access denied.');
+  }
+
+  const now = new Date().toISOString();
+  const message: ChatMessageRecord = {
+    id: `cmsg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    roomId: targetRoomId,
+    senderId: actor.id,
+    senderName: actor.name || actor.email || 'Member',
+    senderRole: actor.role || (actor.tier === 4 ? 'Founder' : 'Staff'),
+    senderTier: actor.tier,
+    body,
+    createdAt: now,
+  };
+
+  await mutateCollection<any>('teamMessages', (current) => [...(current || []), message]);
+  await markRoomRead(actor.id, targetRoomId);
+
+  return {
+    message,
+    room: {
+      ...room,
+      lastMessagePreview: toPreview(body),
+      lastMessageAt: now,
+      unreadCount: 0,
+    },
+  };
+}
+
+function slugifyChannelName(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  return slug || 'channel';
+}
+
+export async function createChatChannel(
+  actor: ChatActor,
+  input: { name: string; description?: string; staffOnly?: boolean }
+): Promise<{ room: ChatRoomSummary }> {
+  const name = String(input.name ?? '').trim();
+  if (!name) {
+    throw new Error('Channel name is required.');
+  }
+
+  const channels = await ensureDefaultChannels();
+  const baseSlug = slugifyChannelName(name);
+  let id = baseSlug;
+  let suffix = 2;
+  const existingIds = new Set(channels.map((c) => c.id));
+  while (existingIds.has(id)) {
+    id = `${baseSlug}-${suffix++}`;
+  }
+
+  const staffOnly = isStaffActor(actor) ? Boolean(input.staffOnly) : false;
+  const description = String(input.description ?? '').trim() || undefined;
+  const now = new Date().toISOString();
+
+  const record: ChatRoomRecord = {
+    id,
+    kind: 'channel',
+    name,
+    description,
+    staffOnly,
+    createdAt: now,
+    createdBy: actor.id,
+  };
+
+  await mutateCollection<ChatRoomRecord>('chatRooms', (current) => [...(current || []), record]);
+
+  return {
+    room: {
+      id: record.id,
+      kind: 'channel',
+      name: record.name,
+      description: record.description,
+      staffOnly,
+      unreadCount: 0,
+    },
+  };
+}
+
+/**
+ * Kept for compatibility with `/api/communications/messages/inbound`.
+ */
+export async function recordInboundFounderReply(input: {
+  fromEmail: string;
+  fromName?: string;
+  subject?: string;
+  body: string;
+  receivedAt?: string;
+}): Promise<TeamMessageRecord> {
+  const fromEmail = String(input.fromEmail ?? '').trim();
+  const founderKey = fromEmail.toLowerCase();
+  if (!founderKey || !founderKey.includes('@')) {
+    throw new Error('A valid sender email address (fromEmail) is required.');
+  }
+
+  const body = String(input.body ?? '').trim();
+  if (!body) {
+    throw new Error('Inbound message body cannot be empty.');
+  }
+
+  const subject = String(input.subject ?? '').trim() || 'Re: RTBI Portal';
+  const fromName = String(input.fromName ?? '').trim() || fromEmail;
+  const createdAt =
+    input.receivedAt && !Number.isNaN(new Date(input.receivedAt).getTime())
+      ? new Date(input.receivedAt).toISOString()
+      : new Date().toISOString();
+
+  const record: TeamMessageRecord = {
+    id: `tmsg-in-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    founderKey,
+    founderEmail: fromEmail,
+    founderName: fromName,
+    direction: 'inbound',
+    subject,
+    body,
+    createdAt,
+    actorName: fromName,
+  };
+
+  await mutateCollection<any>('teamMessages', (current) => [...(current || []), record]);
+
+  return record;
+}

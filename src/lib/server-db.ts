@@ -113,6 +113,13 @@ export interface DbSchema {
   billingSettings: any[];
   inventoryItems: any[];
   inventoryMovements: any[];
+  // Section 3 (Communications): customizable email templates, branding logo, and founder team messages.
+  emailTemplates: any[];
+  emailBranding: any[];
+  teamMessages: any[];
+  chatRooms: any[];
+  chatReadState: any[];
+  leads: any[];
   lastUpdated?: string;
 }
 
@@ -164,6 +171,12 @@ const EMPTY_DB: DbSchema = {
   billingSettings: [],
   inventoryItems: [],
   inventoryMovements: [],
+  emailTemplates: [],
+  emailBranding: [],
+  teamMessages: [],
+  chatRooms: [],
+  chatReadState: [],
+  leads: [],
 };
 
 const SEED_DB: DbSchema = {
@@ -234,6 +247,12 @@ const SEED_DB: DbSchema = {
   billingSettings: [],
   inventoryItems: [],
   inventoryMovements: [],
+  emailTemplates: [],
+  emailBranding: [],
+  teamMessages: [],
+  chatRooms: [],
+  chatReadState: [],
+  leads: [],
 };
 
 const COLLECTION_KEYS = Object.keys(EMPTY_DB) as (keyof DbSchema)[];

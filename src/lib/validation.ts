@@ -35,7 +35,7 @@ export class ValidationError extends Error {
  * extra field the way a fully strict schema would. Full strict coverage of
  * every route's body is a larger, separate effort — see the audit notes.
  */
-const MemberDivisionEnum = z.enum(['Super User', 'CEO', 'Employee', 'Startup']);
+const MemberDivisionEnum = z.enum(['Super User', 'CEO', 'Employee', 'Startup', 'Mentor']);
 
 export const MemberWriteSchema = z.object({
   id: z.string().trim().min(1).max(128).optional(),
@@ -44,7 +44,7 @@ export const MemberWriteSchema = z.object({
   name: z.string().trim().min(1).max(200).optional(),
   email: z.string().trim().min(1).max(254).email().optional(),
   role: z.string().trim().max(200).optional(),
-  tier: z.number().int().min(1).max(4).optional(),
+  tier: z.number().int().min(1).max(5).optional(),
   division: MemberDivisionEnum.optional(),
   department: z.string().trim().max(200).optional(),
   program: z.string().trim().max(200).optional(),
