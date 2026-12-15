@@ -1,17 +1,15 @@
 'use client';
 
 import CodeSlots from '@/components/code-slots';
-import React, { useState, useEffect } from 'react';
-import Link from 'next/link';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { ShieldAlert, LogIn, Mail, Lock, Eye, EyeOff, KeyRound, CheckCircle2, Clock, ArrowLeft, Send, Quote } from 'lucide-react';
+import { ShieldAlert, LogIn, Mail, Lock, Eye, EyeOff, KeyRound, CheckCircle2, Clock, ArrowLeft, Send } from 'lucide-react';
 import { logAuditEvent, requestPasswordReset, submitPasswordReset, submitAdminOverridePasswordReset, setSessionToken, getSessionToken } from '@/lib/local-data';
 import { TermsModal } from '@/components/terms-modal';
 import { PrivacyPolicyModal } from '@/components/privacy-policy-modal';
 import { IosInstallPrompt } from '@/components/ios-install-prompt';
 import { LoadingScreen } from '@/components/loading-screen';
 import { SetupWizard } from '@/components/setup-wizard';
-import dynamic from 'next/dynamic';
 
 interface QuoteItem {
   quote: string;
@@ -168,6 +166,9 @@ export default function LoginPage() {
   const [isKeyConfigured, setIsKeyConfigured] = useState(false);
   const [suggestedKey, setSuggestedKey] = useState('');
 
+  const forgotDialogRef = useRef<HTMLDialogElement>(null);
+  const overrideDialogRef = useRef<HTMLDialogElement>(null);
+
   // Check if user is navigating with a pass serial parameter (e.g. from an invite link)
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -200,18 +201,39 @@ export default function LoginPage() {
       });
   }, []);
 
-  // Auto-rotate quotes every ~1.75 seconds (50% faster)
+  // Auto-rotate quotes calmly every 8 seconds, respecting reduced motion
   useEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+    let fadeTimeout: ReturnType<typeof setTimeout>;
     const timer = setInterval(() => {
       setIsQuoteFading(true);
-      setTimeout(() => {
+      fadeTimeout = setTimeout(() => {
         setQuoteIndex(prev => (prev + 1) % INSPIRATIONAL_QUOTES.length);
         setIsQuoteFading(false);
-      }, 175);
-    }, 1750);
+      }, 200);
+    }, 8000);
 
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      clearTimeout(fadeTimeout);
+    };
   }, []);
+
+  // Sync native <dialog> top-layer modal state
+  useEffect(() => {
+    const dialog = forgotDialogRef.current;
+    if (showForgotModal && dialog && !dialog.open) {
+      dialog.showModal();
+    }
+  }, [showForgotModal]);
+
+  useEffect(() => {
+    const dialog = overrideDialogRef.current;
+    if (showAdminOverrideModal && dialog && !dialog.open) {
+      dialog.showModal();
+    }
+  }, [showAdminOverrideModal]);
 
   useEffect(() => {
     const savedTheme = localStorage.getItem('theme');
@@ -477,107 +499,40 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen bg-space-theme flex flex-col items-center justify-center p-4 md:p-8 relative z-0 overflow-hidden">
-      {/* Background (animated canvas removed in redesign).
-          -z-10 on the canvas keeps it behind all page content, same as
-          dashboard-shell.tsx. The outer wrapper's `z-0` (added alongside
-          `relative`) is the actual fix for this canvas being invisible: without
-          an explicit z-index, `relative` alone never creates a stacking
-          context, so this div's own opaque bg-space-theme background was
-          painting in the root stacking context's normal-flow layer — which
-          comes AFTER (paints over) the canvas's negative-z-index layer there,
-          hiding it completely behind a flat color. `z-0` makes this div its
-          own stacking-context root, so its background paints first/backmost
-          inside that context and the canvas paints just above it. (A prior
-          pass diagnosed the low visibility here as a vignette/margin-coverage
-          tradeoff and lowered vignette from 0.8 to 0.3 to compensate — that
-          was treating a symptom; this is the real fix, so vignette is
-          restored to the originally requested 0.8.) */}
-      <div className="absolute inset-0 pointer-events-none -z-10 opacity-70 dark:opacity-85">
-        
-      </div>
-
-      {/* Grid Layout Container */}
-      <div className="w-full max-w-5xl grid grid-cols-1 md:grid-cols-12 gap-4 md:gap-6 items-stretch relative z-10">
-
-        {/* Dynamic Quotes Hero Panel — shown after the login form on mobile so
-            signing in never requires scrolling past a tall decorative panel. */}
-        <div className="order-2 md:order-1 md:col-span-6 lg:col-span-7 glass-panel rounded-3xl p-5 md:p-8 flex flex-col justify-between min-h-[180px] md:min-h-[460px] relative overflow-hidden transition-all duration-300 border border-white/15 shadow-2xl bg-gradient-to-br from-accent/20 via-primary/10 to-transparent">
-          <div className="absolute -top-16 -left-16 w-32 h-32 md:w-48 md:h-48 bg-accent/25 rounded-full blur-3xl pointer-events-none" />
-          <div className="absolute -bottom-16 -right-16 w-32 h-32 md:w-48 md:h-48 bg-primary/20 rounded-full blur-3xl pointer-events-none" />
-
-          {/* Quotes Header */}
-          <div className="flex items-center justify-between z-10">
-            <div className="flex items-center gap-2.5">
-              <div className="p-2 bg-accent/15 rounded-xl border border-accent/20 text-accent-strong dark:text-accent-soft">
-                <Quote className="h-5 w-5" />
-              </div>
-              <span className="text-xs font-bold uppercase tracking-wider text-accent-strong dark:text-accent-soft">Words of Wisdom</span>
-            </div>
-          </div>
-
-          {/* Quote Body */}
-          <div className="my-auto py-3 md:py-8 z-10">
-            <div className={`transition-all duration-300 ${isQuoteFading ? 'opacity-0 transform translate-y-2' : 'opacity-100 transform translate-y-0'}`}>
-              <blockquote className="text-sm md:text-lg lg:text-xl font-medium text-theme-text-primary leading-relaxed italic">
-                &ldquo;{INSPIRATIONAL_QUOTES[quoteIndex].quote}&rdquo;
-              </blockquote>
-              <div className="mt-4 md:mt-6 flex items-center gap-3">
-                <div className="h-0.5 w-8 bg-accent/60 rounded-full" />
-                <div>
-                  <h4 className="text-sm font-bold text-theme-text-primary">
-                    {INSPIRATIONAL_QUOTES[quoteIndex].author}
-                  </h4>
-                  <p className="text-xs text-theme-text-secondary font-medium mt-0.5">
-                    {INSPIRATIONAL_QUOTES[quoteIndex].title}
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Login or Initial Setup Wizard Panel */}
+    <div className="min-h-screen bg-space-theme flex flex-col items-center justify-center px-4 py-8 sm:py-12">
+      {/* Focused Single-Column Auth / Setup Container */}
+      <main className={needsSetup ? 'w-full max-w-md' : 'w-full max-w-[420px]'}>
         {needsSetup ? (
-          <div className="order-1 md:order-2 md:col-span-6 lg:col-span-5">
-            <SetupWizard
-              initialSuggestedKey={suggestedKey}
-              isKeyConfigured={isKeyConfigured}
-              onComplete={(_user) => {
-                setShowLoginSplash(true);
-              }}
-            />
-          </div>
+          <SetupWizard
+            initialSuggestedKey={suggestedKey}
+            isKeyConfigured={isKeyConfigured}
+            onComplete={(_user) => {
+              setShowLoginSplash(true);
+            }}
+          />
         ) : (
-          <div className="order-1 md:order-2 md:col-span-6 lg:col-span-5 glass-panel rounded-3xl p-6 md:p-8 flex flex-col justify-between space-y-5 md:space-y-7 relative overflow-hidden transition-all duration-300 border border-white/15 shadow-2xl">
-
+          <div className="glass-panel rounded-2xl p-6 sm:p-8 space-y-6">
             {/* Brand Header */}
-            <Link
-              href="/"
-              className="flex flex-col items-center text-center space-y-2 md:space-y-3 hover:opacity-90 transition-all cursor-pointer select-none"
-              title="RTBI Home"
-            >
-              <div className="h-12 w-12 md:h-16 md:w-16 flex items-center justify-center">
-                <img
-                  src="/images/rtbi-icon.png"
-                  alt="RTBI Logo"
-                  className="h-full w-full object-contain filter drop-shadow-[0_4px_10px_rgba(54,28,106,0.35)]"
-                />
-              </div>
+            <div className="flex flex-col items-center text-center space-y-2.5">
+              <img
+                src="/images/rtbi-icon.png"
+                alt="RTBI Logo"
+                className="h-12 w-12 object-contain drop-shadow-[0_4px_10px_rgba(54,28,106,0.28)]"
+              />
               <div>
-                <h1 className="text-lg md:text-xl font-extrabold tracking-wide uppercase text-theme-text-primary max-w-sm mx-auto leading-tight">
-                  Ramaiah Technology Business Incubator Portal
+                <h1 className="text-lg sm:text-xl font-bold text-theme-text-primary leading-snug">
+                  Ramaiah Technology Business Incubator
                 </h1>
-                <p className="text-xs text-theme-text-secondary mt-1 font-medium">
-                  Sign in with your MSRUAS email to access the operational portal
+                <p className="text-xs text-theme-text-secondary mt-1">
+                  Sign in with your MSRUAS email
                 </p>
               </div>
-            </Link>
+            </div>
 
             {/* Error Alert Box */}
             {error && (
-              <div className="flex gap-3 p-3.5 bg-danger/10 border border-danger/25 rounded-2xl text-danger dark:text-danger-soft text-xs leading-relaxed animate-in fade-in duration-200">
-                <ShieldAlert className="h-4.5 w-4.5 shrink-0" />
+              <div role="alert" className="flex items-start gap-2.5 p-3 bg-danger/10 border border-danger/25 rounded-xl text-danger dark:text-danger-soft text-xs leading-relaxed">
+                <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
                 <span>{error}</span>
               </div>
             )}
@@ -585,25 +540,30 @@ export default function LoginPage() {
             {/* Login Form */}
             <form onSubmit={handleSubmit} className="space-y-4 text-xs">
               <div className="space-y-1.5">
-                <label className="block font-semibold text-theme-text-secondary uppercase tracking-wider">
-                  Email Address
+                <label htmlFor="email" className="block font-medium text-theme-text-secondary">
+                  Email
                 </label>
                 <div className="relative">
-                  <Mail className="absolute left-3.5 top-3 h-4 w-4 text-theme-text-secondary" />
+                  <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-theme-text-secondary pointer-events-none" />
                   <input
+                    id="email"
+                    name="email"
                     type="email"
+                    autoComplete="username"
+                    spellCheck={false}
+                    enterKeyHint="next"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="name@example.com"
-                    className="w-full pl-10 pr-4 py-2.5 bg-theme-background/40 border border-theme-card-border rounded-xl text-theme-text-primary placeholder-theme-text-secondary focus:outline-none focus:border-accent text-xs transition-all"
+                    className="w-full pl-10 pr-4 py-2.5 bg-theme-background/40 border border-theme-card-border rounded-xl text-theme-text-primary placeholder-theme-text-secondary/70 focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent text-sm sm:text-xs transition-colors"
                   />
                 </div>
               </div>
 
               <div className="space-y-1.5">
                 <div className="flex justify-between items-center">
-                  <label className="block font-semibold text-theme-text-secondary uppercase tracking-wider">
+                  <label htmlFor="password" className="block font-medium text-theme-text-secondary">
                     Password
                   </label>
                   <button
@@ -617,24 +577,30 @@ export default function LoginPage() {
                     }}
                     className="text-xs text-accent-strong dark:text-accent-soft hover:underline cursor-pointer font-medium"
                   >
-                    Forgot Password?
+                    Forgot password?
                   </button>
                 </div>
                 <div className="relative">
-                  <Lock className="absolute left-3.5 top-3 h-4 w-4 text-theme-text-secondary" />
+                  <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-theme-text-secondary pointer-events-none" />
                   <input
+                    id="password"
+                    name="password"
                     type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    enterKeyHint="done"
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full pl-10 pr-10 py-2.5 bg-theme-background/40 border border-theme-card-border rounded-xl text-theme-text-primary placeholder-theme-text-secondary focus:outline-none focus:border-accent text-xs transition-all"
+                    className="w-full pl-10 pr-10 py-2.5 bg-theme-background/40 border border-theme-card-border rounded-xl text-theme-text-primary placeholder-theme-text-secondary/70 focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent text-sm sm:text-xs transition-colors"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-2.5 p-0.5 rounded text-theme-text-secondary hover:text-theme-text-primary transition-all cursor-pointer"
-                    title={showPassword ? 'Hide password' : 'View password'}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    aria-pressed={showPassword}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded text-theme-text-secondary hover:text-theme-text-primary transition-colors cursor-pointer"
+                    title={showPassword ? 'Hide password' : 'Show password'}
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
@@ -644,10 +610,10 @@ export default function LoginPage() {
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full py-3 bg-accent hover:bg-primary-light text-white font-semibold rounded-xl transition-all duration-200 shadow-md shadow-accent/20 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed mt-2"
+                className="w-full py-2.5 bg-accent hover:bg-primary-light text-white font-semibold rounded-xl transition-colors duration-200 shadow-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed mt-2 text-xs"
               >
                 {isLoading ? (
-                  <span className="h-4 w-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
+                  <span className="h-4 w-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
                 ) : (
                   <>
                     <LogIn className="h-4 w-4" />
@@ -658,43 +624,63 @@ export default function LoginPage() {
             </form>
           </div>
         )}
-      </div>
+      </main>
+
+      {/* Quiet, Non-Distracting Quote */}
+      <figure
+        aria-live="polite"
+        className={`mt-6 max-w-md text-center px-4 transition-opacity duration-200 ${isQuoteFading ? 'opacity-0' : 'opacity-100'}`}
+      >
+        <blockquote className="text-xs text-theme-text-secondary italic leading-relaxed">
+          &ldquo;{INSPIRATIONAL_QUOTES[quoteIndex].quote}&rdquo;
+        </blockquote>
+        <figcaption className="text-[11px] text-theme-text-secondary/80 font-medium mt-1">
+          &mdash; {INSPIRATIONAL_QUOTES[quoteIndex].author}
+        </figcaption>
+      </figure>
 
       {/* Forgot Password Modal */}
       {showForgotModal && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className="glass-panel w-full max-w-md rounded-3xl p-7 flex flex-col space-y-5 border border-white/20 shadow-2xl relative">
+        <dialog
+          ref={forgotDialogRef}
+          aria-labelledby="forgot-dialog-title"
+          onClose={() => setShowForgotModal(false)}
+          className="m-auto w-full max-w-md bg-transparent p-4 border-0 outline-none backdrop:bg-black/70 backdrop:backdrop-blur-md"
+        >
+          <div className="glass-panel w-full rounded-2xl p-6 sm:p-7 flex flex-col space-y-5 relative">
             <div className="flex items-center justify-between border-b border-theme-card-border/60 pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 bg-accent/15 rounded-xl text-accent-strong dark:text-accent-soft">
                   <KeyRound className="h-5 w-5" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-theme-text-primary">
+                  <h1 id="forgot-dialog-title" className="text-sm font-bold text-theme-text-primary">
                     {forgotStep === 'REQUEST' ? 'Reset Account Password' : 'Verify OTP Code'}
-                  </h3>
+                  </h1>
                   <p className="text-xs text-theme-text-secondary">
                     {forgotStep === 'REQUEST' ? 'Enter your registered MSRUAS email address' : 'Enter the 5-minute code sent to your email'}
                   </p>
                 </div>
               </div>
               <button
+                type="button"
+                aria-label="Close password reset dialog"
                 onClick={() => setShowForgotModal(false)}
-                className="text-theme-text-secondary hover:text-theme-text-primary text-sm p-1 rounded-lg hover:bg-white/10 transition-all cursor-pointer"
+                className="text-theme-text-secondary hover:text-theme-text-primary text-sm p-1.5 rounded-lg hover:bg-muted transition-colors cursor-pointer"
               >
                 ✕
               </button>
             </div>
 
             {forgotError && (
-              <div className="flex gap-2.5 p-3 bg-danger/15 border border-danger/30 rounded-xl text-danger dark:text-danger-soft text-xs leading-relaxed animate-in fade-in duration-150">
+              <div role="alert" className="flex gap-2.5 p-3 bg-danger/15 border border-danger/30 rounded-xl text-danger dark:text-danger-soft text-xs leading-relaxed">
                 <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
                 <span>{forgotError}</span>
               </div>
             )}
 
             {forgotSuccess && (
-              <div className="flex gap-2.5 p-3 bg-emerald-500/15 border border-emerald-500/30 rounded-xl text-emerald-700 dark:text-emerald-300 text-xs leading-relaxed animate-in fade-in duration-150">
+              <div role="status" className="flex gap-2.5 p-3 bg-emerald-500/15 border border-emerald-500/30 rounded-xl text-emerald-700 dark:text-emerald-300 text-xs leading-relaxed">
                 <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
                 <span>{forgotSuccess}</span>
               </div>
@@ -703,18 +689,23 @@ export default function LoginPage() {
             {forgotStep === 'REQUEST' ? (
               <form onSubmit={handleRequestOtp} className="space-y-4 text-xs">
                 <div className="space-y-1.5">
-                  <label className="block font-semibold text-theme-text-secondary uppercase tracking-wider">
+                  <label htmlFor="forgot-email" className="block font-medium text-theme-text-secondary">
                     Registered Email Address
                   </label>
                   <div className="relative">
-                    <Mail className="absolute left-3.5 top-3 h-4 w-4 text-theme-text-secondary" />
+                    <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-theme-text-secondary pointer-events-none" />
                     <input
+                      id="forgot-email"
+                      name="forgotEmail"
                       type="email"
+                      autoComplete="email"
+                      spellCheck={false}
+                      autoFocus
                       required
                       value={forgotEmail}
                       onChange={(e) => setForgotEmail(e.target.value)}
                       placeholder="name@example.com"
-                      className="w-full pl-10 pr-4 py-2.5 bg-theme-background/40 border border-theme-card-border rounded-xl text-theme-text-primary placeholder-theme-text-secondary focus:outline-none focus:border-accent text-xs"
+                      className="w-full pl-10 pr-4 py-2.5 bg-theme-background/40 border border-theme-card-border rounded-xl text-theme-text-primary placeholder-theme-text-secondary/70 focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent text-sm sm:text-xs"
                     />
                   </div>
                 </div>
@@ -723,17 +714,17 @@ export default function LoginPage() {
                   <button
                     type="button"
                     onClick={() => setShowForgotModal(false)}
-                    className="w-1/3 py-2.5 bg-white/5 hover:bg-white/10 text-theme-text-secondary font-medium rounded-xl transition-all text-xs"
+                    className="w-1/3 py-2.5 bg-muted hover:bg-muted/80 text-theme-text-secondary font-medium rounded-xl transition-colors text-xs cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={isForgotLoading}
-                    className="w-2/3 py-2.5 bg-accent hover:bg-primary-light text-white font-semibold rounded-xl transition-all shadow-md flex items-center justify-center gap-2 text-xs cursor-pointer disabled:opacity-50"
+                    className="w-2/3 py-2.5 bg-accent hover:bg-primary-light text-white font-semibold rounded-xl transition-colors shadow-sm flex items-center justify-center gap-2 text-xs cursor-pointer disabled:opacity-50"
                   >
                     {isForgotLoading ? (
-                      <span className="h-4 w-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
+                      <span className="h-4 w-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
                     ) : (
                       <>
                         <Send className="h-3.5 w-3.5" />
@@ -756,7 +747,7 @@ export default function LoginPage() {
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block font-semibold text-theme-text-secondary uppercase tracking-wider">
+                  <label className="block font-medium text-theme-text-secondary">
                     6-Digit Verification OTP Code
                   </label>
                   <div className="flex justify-center">
@@ -772,7 +763,7 @@ export default function LoginPage() {
                       accentColor="var(--color-accent)"
                       inkColor="var(--color-accent)"
                       slotColor="color-mix(in srgb, var(--color-theme-background) 60%, transparent)"
-                      digitColor="#ffffff"
+                      digitColor="var(--text-primary)"
                       slotSize={42}
                       gap={8}
                     />
@@ -780,30 +771,36 @@ export default function LoginPage() {
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block font-semibold text-theme-text-secondary uppercase tracking-wider">
+                  <label htmlFor="forgot-new-password" className="block font-medium text-theme-text-secondary">
                     New Password
                   </label>
                   <input
+                    id="forgot-new-password"
+                    name="newPassword"
                     type="password"
+                    autoComplete="new-password"
                     required
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                     placeholder="Enter new password (min 4 chars)"
-                    className="w-full px-3.5 py-2.5 bg-theme-background/40 border border-theme-card-border rounded-xl text-theme-text-primary focus:outline-none focus:border-accent text-xs"
+                    className="w-full px-3.5 py-2.5 bg-theme-background/40 border border-theme-card-border rounded-xl text-theme-text-primary focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent text-sm sm:text-xs"
                   />
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block font-semibold text-theme-text-secondary uppercase tracking-wider">
+                  <label htmlFor="forgot-confirm-password" className="block font-medium text-theme-text-secondary">
                     Confirm New Password
                   </label>
                   <input
+                    id="forgot-confirm-password"
+                    name="confirmPassword"
                     type="password"
+                    autoComplete="new-password"
                     required
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Confirm new password"
-                    className="w-full px-3.5 py-2.5 bg-theme-background/40 border border-theme-card-border rounded-xl text-theme-text-primary focus:outline-none focus:border-accent text-xs"
+                    className="w-full px-3.5 py-2.5 bg-theme-background/40 border border-theme-card-border rounded-xl text-theme-text-primary focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent text-sm sm:text-xs"
                   />
                 </div>
 
@@ -811,7 +808,7 @@ export default function LoginPage() {
                   <button
                     type="button"
                     onClick={() => setForgotStep('REQUEST')}
-                    className="w-1/3 py-2.5 bg-white/5 hover:bg-white/10 text-theme-text-secondary font-medium rounded-xl transition-all text-xs flex items-center justify-center gap-1.5"
+                    className="w-1/3 py-2.5 bg-muted hover:bg-muted/80 text-theme-text-secondary font-medium rounded-xl transition-colors text-xs flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <ArrowLeft className="h-3.5 w-3.5" />
                     Back
@@ -819,10 +816,10 @@ export default function LoginPage() {
                   <button
                     type="submit"
                     disabled={isForgotLoading}
-                    className="w-2/3 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-xl transition-all shadow-md flex items-center justify-center gap-2 text-xs cursor-pointer disabled:opacity-50"
+                    className="w-2/3 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-xl transition-colors shadow-sm flex items-center justify-center gap-2 text-xs cursor-pointer disabled:opacity-50"
                   >
                     {isForgotLoading ? (
-                      <span className="h-4 w-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
+                      <span className="h-4 w-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
                     ) : (
                       <>
                         <CheckCircle2 className="h-3.5 w-3.5" />
@@ -834,48 +831,55 @@ export default function LoginPage() {
               </form>
             )}
           </div>
-        </div>
+        </dialog>
       )}
 
       {/* Super User Admin Override Modal (No OTP Required) */}
       {showAdminOverrideModal && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className="glass-panel w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-3xl p-5 sm:p-7 flex flex-col space-y-5 border border-amber-500/30 shadow-2xl relative">
+        <dialog
+          ref={overrideDialogRef}
+          aria-labelledby="override-dialog-title"
+          onClose={() => setShowAdminOverrideModal(false)}
+          className="m-auto w-full max-w-md bg-transparent p-4 border-0 outline-none backdrop:bg-black/70 backdrop:backdrop-blur-md"
+        >
+          <div className="glass-panel w-full max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl p-5 sm:p-7 flex flex-col space-y-5 border border-amber-500/30 relative">
             <div className="flex items-center justify-between border-b border-theme-card-border/60 pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 bg-amber-500/20 rounded-xl text-amber-700 dark:text-amber-300 border border-amber-500/30">
                   <KeyRound className="h-5 w-5" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-theme-text-primary">
+                  <h1 id="override-dialog-title" className="text-sm font-bold text-theme-text-primary">
                     Admin Override — Set Up New Password
-                  </h3>
+                  </h1>
                   <p className="text-xs text-theme-text-secondary">
                     Super User requested password setup for {overrideName || overrideEmail}
                   </p>
                 </div>
               </div>
               <button
+                type="button"
+                aria-label="Close admin override dialog"
                 onClick={() => setShowAdminOverrideModal(false)}
-                className="text-theme-text-secondary hover:text-theme-text-primary text-sm p-1 rounded-lg hover:bg-white/10 transition-all cursor-pointer"
+                className="text-theme-text-secondary hover:text-theme-text-primary text-sm p-1.5 rounded-lg hover:bg-muted transition-colors cursor-pointer"
               >
                 ✕
               </button>
             </div>
 
-            <div className="p-3 bg-amber-500/10 border border-amber-500/25 rounded-xl text-xs text-amber-300 leading-relaxed">
+            <div className="p-3 bg-amber-500/10 border border-amber-500/25 rounded-xl text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
               Super User has enabled an admin override for your account. You can set up your new password directly below without an OTP code.
             </div>
 
             {overrideError && (
-              <div className="flex gap-2.5 p-3 bg-danger/15 border border-danger/30 rounded-xl text-danger dark:text-danger-soft text-xs leading-relaxed animate-in fade-in duration-150">
+              <div role="alert" className="flex gap-2.5 p-3 bg-danger/15 border border-danger/30 rounded-xl text-danger dark:text-danger-soft text-xs leading-relaxed">
                 <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
                 <span>{overrideError}</span>
               </div>
             )}
 
             {overrideSuccess && (
-              <div className="flex gap-2.5 p-3 bg-emerald-500/15 border border-emerald-500/30 rounded-xl text-emerald-700 dark:text-emerald-300 text-xs leading-relaxed animate-in fade-in duration-150">
+              <div role="status" className="flex gap-2.5 p-3 bg-emerald-500/15 border border-emerald-500/30 rounded-xl text-emerald-700 dark:text-emerald-300 text-xs leading-relaxed">
                 <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
                 <span>{overrideSuccess}</span>
               </div>
@@ -883,12 +887,13 @@ export default function LoginPage() {
 
             <form onSubmit={handleOverrideSubmit} className="space-y-4 text-xs">
               <div className="space-y-1.5">
-                <label className="block font-semibold text-theme-text-secondary uppercase tracking-wider">
+                <label htmlFor="override-email" className="block font-medium text-theme-text-secondary">
                   Account Email
                 </label>
                 <div className="relative">
-                  <Mail className="absolute left-3.5 top-3 h-4 w-4 text-theme-text-secondary" />
+                  <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-theme-text-secondary pointer-events-none" />
                   <input
+                    id="override-email"
                     type="email"
                     disabled
                     value={overrideEmail}
@@ -898,30 +903,37 @@ export default function LoginPage() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="block font-semibold text-theme-text-secondary uppercase tracking-wider">
+                <label htmlFor="override-new-password" className="block font-medium text-theme-text-secondary">
                   New Password
                 </label>
                 <input
+                  id="override-new-password"
+                  name="overrideNewPassword"
                   type="password"
+                  autoComplete="new-password"
+                  autoFocus
                   required
                   value={overrideNewPassword}
                   onChange={(e) => setOverrideNewPassword(e.target.value)}
                   placeholder="Enter new password (min 4 chars)"
-                  className="w-full px-3.5 py-2.5 bg-theme-background/40 border border-theme-card-border rounded-xl text-theme-text-primary focus:outline-none focus:border-amber-400 text-xs"
+                  className="w-full px-3.5 py-2.5 bg-theme-background/40 border border-theme-card-border rounded-xl text-theme-text-primary focus:outline-none focus:ring-2 focus:ring-amber-400/25 focus:border-amber-400 text-sm sm:text-xs"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="block font-semibold text-theme-text-secondary uppercase tracking-wider">
+                <label htmlFor="override-confirm-password" className="block font-medium text-theme-text-secondary">
                   Confirm New Password
                 </label>
                 <input
+                  id="override-confirm-password"
+                  name="overrideConfirmPassword"
                   type="password"
+                  autoComplete="new-password"
                   required
                   value={overrideConfirmPassword}
                   onChange={(e) => setOverrideConfirmPassword(e.target.value)}
                   placeholder="Confirm new password"
-                  className="w-full px-3.5 py-2.5 bg-theme-background/40 border border-theme-card-border rounded-xl text-theme-text-primary focus:outline-none focus:border-amber-400 text-xs"
+                  className="w-full px-3.5 py-2.5 bg-theme-background/40 border border-theme-card-border rounded-xl text-theme-text-primary focus:outline-none focus:ring-2 focus:ring-amber-400/25 focus:border-amber-400 text-sm sm:text-xs"
                 />
               </div>
 
@@ -929,53 +941,54 @@ export default function LoginPage() {
                 <button
                   type="button"
                   onClick={() => setShowAdminOverrideModal(false)}
-                  className="w-1/3 py-2.5 bg-white/5 hover:bg-white/10 text-theme-text-secondary font-medium rounded-xl transition-all text-xs"
+                  className="w-1/3 py-2.5 bg-muted hover:bg-muted/80 text-theme-text-secondary font-medium rounded-xl transition-colors text-xs cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isOverrideLoading}
-                  className="w-2/3 py-2.5 bg-amber-600 hover:bg-amber-500 text-white font-semibold rounded-xl transition-all shadow-md flex items-center justify-center gap-2 text-xs cursor-pointer disabled:opacity-50"
+                  className="w-2/3 py-2.5 bg-amber-600 hover:bg-amber-500 text-white font-semibold rounded-xl transition-colors shadow-sm flex items-center justify-center gap-2 text-xs cursor-pointer disabled:opacity-50"
                 >
                   {isOverrideLoading ? (
-                    <span className="h-4 w-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
+                    <span className="h-4 w-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
                   ) : (
                     <>
                       <CheckCircle2 className="h-3.5 w-3.5" />
-                      Set Password & Sign In
+                      Set Password &amp; Sign In
                     </>
                   )}
                 </button>
               </div>
             </form>
           </div>
-        </div>
+        </dialog>
       )}
 
-      {/* Footer Info */}
-      <footer className="mt-6 text-center text-xs text-theme-text-secondary space-y-1 max-w-lg px-4">
+      {/* Compact Footer */}
+      <footer className="mt-5 text-center text-[11px] text-theme-text-secondary space-y-1 max-w-md px-4">
         <p>
-          By visiting or using this portal, you agree to our{' '}
           <button
             type="button"
             onClick={() => setIsTermsOpen(true)}
-            className="font-semibold text-accent-strong dark:text-accent-soft underline hover:text-primary-light transition-colors cursor-pointer"
+            className="font-medium text-accent-strong dark:text-accent-soft hover:underline cursor-pointer"
           >
-            Terms & Conditions
-          </button>{' '}and{' '}
+            Terms &amp; Conditions
+          </button>
+          {' · '}
           <button
             type="button"
             onClick={() => setIsPrivacyOpen(true)}
-            className="font-semibold text-accent-strong dark:text-accent-soft underline hover:text-primary-light transition-colors cursor-pointer"
+            className="font-medium text-accent-strong dark:text-accent-soft hover:underline cursor-pointer"
           >
             Privacy Policy
-          </button>.
+          </button>
+          {' · '}
+          &copy; 2026 RTBI (MSRUAS)
         </p>
-        <p className="text-xs">
-          All Intellectual Property, Copyrights & Development Licensing belong exclusively to <strong>Kayomarz Pavri</strong>.
+        <p className="opacity-75">
+          IP &amp; Licensing: <strong>Kayomarz Pavri</strong>
         </p>
-        <p className="text-xs opacity-75">&copy; 2026 Ramaiah Technology Business Incubator Portal &middot; MSRUAS Internal Operations Portal</p>
       </footer>
 
       {/* Terms & Conditions Modal */}

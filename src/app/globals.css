@@ -434,3 +434,12 @@ body {
   border-radius: 50%;
   z-index: -1;
 }
+
+/* Native modal dialog scroll containment */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
